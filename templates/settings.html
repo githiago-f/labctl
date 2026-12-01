@@ -1,0 +1,18 @@
+{{define "settings.html"}}{{template "head" (dict "Title" "settings")}}{{template "nav" (dict "Domain" .Domain "Page" "settings" "Flash" .Flash)}}
+<h1>Settings <span class="dim" style="font-size:14px">~/homelab/.env</span></h1>
+<div class="card"><h2>Values</h2>
+<form method="post" action="/settings">
+{{range .Settings}}
+<label for="env_{{.Key}}">{{.Key}}{{if .Secret}} <span class="dim">— secret: {{if .Set}}set, leave empty to keep{{else}}not set{{end}}</span>{{end}}{{if .RO}} <span class="dim">— set by setup</span>{{end}}</label>
+{{if .Secret}}<div class="row"><input id="env_{{.Key}}" name="env_{{.Key}}" type="password" autocomplete="off" placeholder="{{if .Set}}••••••••{{end}}" style="flex:1">
+{{if .Set}}<label style="margin:0"><input type="checkbox" name="clear_{{.Key}}" value="1" style="width:auto"> clear</label>{{end}}</div>
+{{else}}<input id="env_{{.Key}}" name="env_{{.Key}}" value="{{.Value}}" {{if .RO}}readonly{{end}}>{{end}}
+{{end}}
+<p class="row"><button class="primary" type="submit">Save</button></p>
+</form>
+</div>
+<div class="card"><h2>Apply</h2>
+<p class="dim">Re-creates the containers whose settings changed (Proton VPN starts when its key is set) and re-checks AdGuard.</p>
+<form method="post" action="/settings/apply"><button class="primary">Apply now</button></form>
+</div>
+{{template "foot"}}{{end}}

@@ -1,0 +1,22 @@
+{{define "dashboard.html"}}{{template "head" (dict "Title" "status")}}{{template "nav" (dict "Domain" .Domain "Page" "status" "Flash" .Flash)}}
+<h1>Status</h1>
+{{if .Error}}<div class="flash error">{{.Error}}</div>{{end}}
+<div class="card"><h2>Services</h2><div class="scroll"><table>
+<tr><th>service</th><th>state</th><th>status</th><th></th></tr>
+{{range .Services}}<tr>
+<td><b>{{.Name}}</b></td>
+<td>{{if eq .State "running"}}<span class="ok">● running</span>{{else}}<span class="bad">● {{.State}}</span>{{end}}{{if .Health}} <span class="dim">({{.Health}})</span>{{end}}</td>
+<td class="dim">{{.Status}}</td>
+<td><div class="row">
+<a class="btn" href="/services/logs?service={{.Name}}">logs</a>
+<form class="inline" method="post" action="/services/restart"><input type="hidden" name="service" value="{{.Name}}"><button>restart</button></form>
+</div></td>
+</tr>{{else}}<tr><td colspan="4" class="dim">no services found</td></tr>{{end}}
+</table></div></div>
+
+<div class="card"><h2>WireGuard</h2>
+{{if .WGUp}}<p><span class="ok">● wg0 up</span> <span class="dim">· {{len .Peers}} device(s)</span></p>{{else}}<p><span class="warn">● wg0 not running</span> <span class="dim">(check wg-quick@wg0 on the box)</span></p>{{end}}
+<table><tr><th>device</th><th>address</th><th>last handshake</th></tr>
+{{range .Peers}}<tr><td>{{.Name}}</td><td class="dim">{{.Address}}</td><td>{{if .LastHandshake}}{{.LastHandshake}}{{else}}<span class="dim">—</span>{{end}}</td></tr>{{else}}<tr><td colspan="3" class="dim">no devices — add one under devices</td></tr>{{end}}
+</table></div>
+{{template "foot"}}{{end}}

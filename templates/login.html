@@ -1,0 +1,18 @@
+{{define "login.html"}}{{template "head" (dict "Title" "login")}}
+<main style="max-width:420px;margin:12vh auto 0">
+<div class="card">
+<h2>lab · {{.Domain}}</h2>
+{{if .NoPassword}}
+<p class="warn">No admin password is set yet.</p>
+<p class="dim">From your desktop run <b>lab-rotate &lt;box&gt;</b>: it creates the password, saves it in Proton Pass and applies it here.</p>
+{{else}}
+{{if .Failed}}<div class="flash error">Wrong password.</div>{{end}}
+<form method="post" action="/login">
+<input type="hidden" name="next" value="{{.Next}}">
+<label for="password">Password <span class="dim">(Proton Pass: “home lab admin”)</span></label>
+<input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+<p><button class="primary" type="submit">Log in</button></p>
+</form>
+{{end}}
+</div>
+</main></body></html>{{end}}

@@ -1,0 +1,49 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · lab</title>
+<style>
+:root{--base:#1e1e2e;--mantle:#181825;--crust:#11111b;--s0:#313244;--s1:#45475a;--s2:#585b70;--o0:#6c7086;--o1:#7f849c;--text:#cdd6f4;--sub:#a6adc8;--mauve:#cba6f7;--peach:#fab387;--green:#a6e3a1;--red:#f38ba8;--yellow:#f9e2af;--lav:#b4befe}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--crust);color:var(--text);font:15px/1.5 "JetBrainsMono Nerd Font","JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+header{background:var(--mantle);border-bottom:1px solid var(--s0);padding:12px max(4vw,16px);display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.brand{color:var(--peach);font-weight:700}.brand span{color:var(--o1);font-weight:400}
+nav{display:flex;gap:4px;flex-wrap:wrap}nav a{color:var(--sub);text-decoration:none;padding:4px 10px;border-radius:7px}
+nav a:hover{color:var(--text);background:var(--s0)}nav a.on{background:var(--mauve);color:var(--crust);font-weight:700}
+.spacer{flex:1}
+main{padding:22px max(4vw,16px) 40px;max-width:1200px}
+h1{font-size:20px;margin:0 0 16px;color:var(--text)}
+.card{background:var(--base);border:1px solid var(--s1);border-radius:10px;padding:12px 14px;margin-bottom:16px}
+.card h2{font-size:13px;color:var(--lav);margin:0 0 10px;display:flex;gap:8px;align-items:center}
+.card h2::after{content:"";flex:1;height:1px;background:var(--s1)}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--s0);vertical-align:middle}
+th{color:var(--o1);font-weight:400;font-size:13px}
+.ok{color:var(--green)}.bad{color:var(--red)}.warn{color:var(--yellow)}.dim{color:var(--o1)}
+button,.btn{font:inherit;font-size:13px;background:var(--s0);color:var(--text);border:1px solid var(--s2);border-radius:7px;padding:4px 10px;cursor:pointer;text-decoration:none;display:inline-block}
+button:hover,.btn:hover{border-color:var(--mauve)}button.primary{background:var(--mauve);color:var(--crust);border-color:var(--mauve);font-weight:700}
+button.danger:hover{border-color:var(--red);color:var(--red)}
+input{font:inherit;background:var(--mantle);color:var(--text);border:1px solid var(--s2);border-radius:7px;padding:6px 10px;width:100%}
+input:focus{outline:none;border-color:var(--mauve)}
+form.inline{display:inline}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.flash{background:var(--s0);border-left:3px solid var(--green);padding:8px 12px;border-radius:6px;margin-bottom:16px}
+.error{border-left-color:var(--red)}
+pre{background:var(--mantle);border:1px solid var(--s1);border-radius:8px;padding:12px;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.qr{background:#fff;border-radius:10px;padding:10px;width:min(320px,100%)}.qr svg{width:100%;height:auto;display:block}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px}
+label{display:block;color:var(--sub);font-size:13px;margin:10px 0 4px}
+.scroll{overflow-x:auto}
+</style></head><body>{{end}}
+
+{{define "nav"}}<header>
+<div class="brand">lab <span>· {{.Domain}}</span></div>
+<nav>
+<a href="/" {{if eq .Page "status"}}class="on"{{end}}>status</a>
+<a href="/wireguard" {{if eq .Page "wireguard"}}class="on"{{end}}>devices</a>
+<a href="/settings" {{if eq .Page "settings"}}class="on"{{end}}>settings</a>
+<a href="https://adguard.{{.Domain}}/">adguard ↗</a>
+</nav>
+<div class="spacer"></div>
+<form class="inline" method="post" action="/logout"><button>log out</button></form>
+</header><main>{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}{{end}}
+
+{{define "foot"}}</main></body></html>{{end}}

@@ -1,0 +1,94 @@
+// labctl: the home lab's admin page. It listens on loopback only; Caddy publishes it to the
+// LAN (private ranges and WireGuard only) and also uses it to protect AdGuard (forward_auth),
+// so one login covers both. The password is a bcrypt hash in $HOMELAB_DIR/admin.hash, set
+// with `labctl passwd` (stdin) — normally by `lab-rotate` from the desktop, through Proton
+// Pass. Changing it logs every session out.
+//
+//	labctl serve     run the web UI (default)
+//	labctl passwd    read a new password from stdin and store its hash
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type config struct {
+	listen     string // loopback address the UI listens on
+	homelab    string // ~/homelab on the host, mounted at the same path
+	wgDir      string // /etc/wireguard
+	labDomain  string // lab.home.arpa
+	adguardURL string // http://127.0.0.1:3000
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func loadConfig() config {
+	return config{
+		listen:     env("LISTEN", "127.0.0.1:8090"),
+		homelab:    env("HOMELAB_DIR", "/homelab"),
+		wgDir:      env("WG_DIR", "/etc/wireguard"),
+		labDomain:  env("LAB_DOMAIN", "lab.home.arpa"),
+		adguardURL: env("ADGUARD_URL", "http://127.0.0.1:3000"),
+	}
+}
+
+func (c config) hashFile() string { return filepath.Join(c.homelab, "admin.hash") }
+
+func main() {
+	cfg := loadConfig()
+	cmd := "serve"
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	switch cmd {
+	case "serve":
+		serve(cfg)
+	case "passwd":
+		if err := passwd(cfg); err != nil {
+			fmt.Fprintln(os.Stderr, "labctl passwd:", err)
+			os.Exit(1)
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd]")
+		os.Exit(2)
+	}
+}
+
+func passwd(cfg config) error {
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return fmt.Errorf("no password on stdin")
+	}
+	pw := strings.TrimRight(line, "\r\n")
+	if len(pw) < 16 {
+		return fmt.Errorf("password must be at least 16 characters")
+	}
+	if err := setPassword(cfg.hashFile(), pw); err != nil {
+		return err
+	}
+	fmt.Println("admin password updated; all sessions logged out")
+	return nil
+}
+
+func serve(cfg config) {
+	app := newApp(cfg)
+	srv := &http.Server{
+		Addr:              cfg.listen,
+		Handler:           app.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	log.Printf("labctl listening on %s (homelab %s, domain %s)", cfg.listen, cfg.homelab, cfg.labDomain)
+	log.Fatal(srv.ListenAndServe())
+}

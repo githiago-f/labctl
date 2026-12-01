@@ -1,0 +1,199 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPasswordRotationLogsOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "admin.hash")
+	if _, err := passwordGeneration(path); err == nil {
+		t.Fatal("no file must mean no password")
+	}
+	if err := setPassword(path, "first-password-long"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(path)
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("hash file mode %v, want 600", st.Mode().Perm())
+	}
+	if !checkPassword(path, "first-password-long") || checkPassword(path, "wrong") {
+		t.Fatal("password check")
+	}
+	gen1, _ := passwordGeneration(path)
+	s := newSessions()
+	id := s.create(gen1)
+	if !s.valid(id, gen1) {
+		t.Fatal("fresh session must be valid")
+	}
+	time.Sleep(10 * time.Millisecond)
+	if err := setPassword(path, "second-password-long"); err != nil {
+		t.Fatal(err)
+	}
+	gen2, _ := passwordGeneration(path)
+	if s.valid(id, gen2) {
+		t.Fatal("rotating the password must invalidate old sessions")
+	}
+}
+
+func TestSafeNext(t *testing.T) {
+	d := "lab.home.arpa"
+	for in, want := range map[string]string{
+		"https://adguard.lab.home.arpa/x?y=1":  "https://adguard.lab.home.arpa/x?y=1",
+		"https://adguard.lab.home.arpa:18443/": "https://adguard.lab.home.arpa:18443/",
+		"https://evil.example/":                "/",
+		"https://lab.home.arpa.evil.example/":  "/",
+		"http://adguard.lab.home.arpa/":        "/",
+		"javascript:alert(1)":                  "/",
+	} {
+		if got := safeNext(in, d); got != want {
+			t.Errorf("safeNext(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseComposePS(t *testing.T) {
+	lines := `{"Service":"caddy","State":"running","Status":"Up 2 hours","Health":""}
+{"Service":"adguardhome","State":"exited","Status":"Exited (1)","Health":""}`
+	got := parseComposePS(lines)
+	if len(got) != 2 || got[0].Name != "adguardhome" || got[1].State != "running" {
+		t.Fatalf("lines format: %+v", got)
+	}
+	arr := `[{"Service":"labctl","State":"running","Status":"Up","Health":"healthy"}]`
+	if got := parseComposePS(arr); len(got) != 1 || got[0].Health != "healthy" {
+		t.Fatalf("array format: %+v", got)
+	}
+}
+
+func TestWriteEnvKeepsComments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	os.WriteFile(path, []byte("# comment\nLAB_DOMAIN=lab.home.arpa\n\n# key\nPROTON_WIREGUARD_PRIVATE_KEY=\n"), 0o600)
+	if err := writeEnv(path, map[string]string{"PROTON_WIREGUARD_PRIVATE_KEY": "abc", "NEW_KEY": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	want := "# comment\nLAB_DOMAIN=lab.home.arpa\n\n# key\nPROTON_WIREGUARD_PRIVATE_KEY=abc\nNEW_KEY=x\n"
+	if string(data) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", data, want)
+	}
+	if err := writeEnv(path, map[string]string{"LAB_DOMAIN": "a\nEVIL=1"}); err == nil {
+		t.Fatal("multi-line value must be refused")
+	}
+}
+
+func TestPeers(t *testing.T) {
+	conf := "[Interface]\nAddress = 10.13.13.1/24\nPrivateKey = x\n\n# peer: phone\n[Peer]\nPublicKey = PUB1\nPresharedKey = p\nAllowedIPs = 10.13.13.2/32\n\n# peer: laptop\n[Peer]\nPublicKey = PUB2\nAllowedIPs = 10.13.13.3/32\n"
+	peers := parsePeers(conf)
+	if len(peers) != 2 || peers[0].Name != "phone" || peers[1].Address != "10.13.13.3/32" {
+		t.Fatalf("%+v", peers)
+	}
+	now := time.Unix(1_000_000, 0)
+	dump := "priv\tpub\t51820\toff\nPUB1\tpsk\t1.2.3.4:5\t10.13.13.2/32\t999940\t2048\t1048576\t25\nPUB2\t(none)\t(none)\t10.13.13.3/32\t0\t0\t0\t25\n"
+	mergeDump(peers, dump, now)
+	if peers[0].LastHandshake != "1m0s ago" || !strings.Contains(peers[0].Transfer, "1.0 MiB") || peers[1].LastHandshake != "never" {
+		t.Fatalf("%+v", peers)
+	}
+}
+
+// ---------------------------------------------------------------- HTTP
+
+func testApp(t *testing.T) (*app, string) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, ".env"), []byte("LAB_DOMAIN=lab.home.arpa\nPROTON_WIREGUARD_PRIVATE_KEY=supersecret\nHOMELAB_DIR="+dir+"\n"), 0o600)
+	cfg := config{listen: "x", homelab: dir, wgDir: dir, labDomain: "lab.home.arpa"}
+	if err := setPassword(cfg.hashFile(), "correct-horse-battery"); err != nil {
+		t.Fatal(err)
+	}
+	return newApp(cfg), dir
+}
+
+func post(h http.Handler, path string, form url.Values, origin string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func get(h http.Handler, path string, cookie *http.Cookie, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", path, nil)
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestLoginFlow(t *testing.T) {
+	a, _ := testApp(t)
+	h := a.routes()
+	origin := "https://admin.lab.home.arpa"
+
+	if w := get(h, "/settings", nil, nil); w.Code != http.StatusSeeOther || !strings.HasPrefix(w.Header().Get("Location"), "/login") {
+		t.Fatalf("anonymous must be sent to login, got %d %s", w.Code, w.Header().Get("Location"))
+	}
+	if w := post(h, "/login", url.Values{"password": {"correct-horse-battery"}}, "https://evil.example", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-site login must be refused, got %d", w.Code)
+	}
+	if w := post(h, "/login", url.Values{"password": {"wrong"}}, origin, nil); len(w.Result().Cookies()) != 0 {
+		t.Fatal("wrong password must not set a cookie")
+	}
+	w := post(h, "/login", url.Values{"password": {"correct-horse-battery"}, "next": {"https://adguard.lab.home.arpa/"}}, origin, nil)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].Domain != "lab.home.arpa" {
+		t.Fatalf("session cookie: %+v", cookies)
+	}
+	if loc := w.Header().Get("Location"); loc != "https://adguard.lab.home.arpa/" {
+		t.Fatalf("redirect after login: %q", loc)
+	}
+	c := cookies[0]
+
+	// settings: the secret value must never reach the browser
+	w = get(h, "/settings", c, nil)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "supersecret") || !strings.Contains(w.Body.String(), "PROTON_WIREGUARD_PRIVATE_KEY") {
+		t.Fatalf("settings page: code %d, leaks secret: %v", w.Code, strings.Contains(w.Body.String(), "supersecret"))
+	}
+	// a POST from another site with a valid cookie is refused (CSRF)
+	if w := post(h, "/settings", url.Values{"env_LAB_DOMAIN": {"x"}}, "https://evil.example", c); w.Code != http.StatusForbidden {
+		t.Fatalf("CSRF post must be refused, got %d", w.Code)
+	}
+	// empty secret field keeps the value; HOMELAB_DIR is read-only
+	post(h, "/settings", url.Values{"env_LAB_DOMAIN": {"lab.home.arpa"}, "env_PROTON_WIREGUARD_PRIVATE_KEY": {""}, "env_HOMELAB_DIR": {"/tmp/evil"}}, origin, c)
+	vals, _, _ := readEnv(filepath.Join(a.cfg.homelab, ".env"))
+	if vals["PROTON_WIREGUARD_PRIVATE_KEY"] != "supersecret" || vals["HOMELAB_DIR"] != a.cfg.homelab {
+		t.Fatalf("settings save changed protected values: %v", vals)
+	}
+
+	// forward_auth: logged in passes, anonymous goes to the admin login and back
+	if w := get(h, "/auth/check", c, nil); w.Code != 200 {
+		t.Fatalf("auth check with session: %d", w.Code)
+	}
+	w = get(h, "/auth/check", nil, map[string]string{"X-Forwarded-Host": "adguard.lab.home.arpa:18443", "X-Forwarded-Uri": "/#settings"})
+	loc := w.Header().Get("Location")
+	if w.Code != http.StatusFound || !strings.HasPrefix(loc, "https://admin.lab.home.arpa:18443/login?next=") {
+		t.Fatalf("auth check anonymous: %d %s", w.Code, loc)
+	}
+
+	// rotating the password logs the session out
+	time.Sleep(10 * time.Millisecond)
+	setPassword(a.cfg.hashFile(), "a-brand-new-password")
+	if w := get(h, "/settings", c, nil); w.Code != http.StatusSeeOther {
+		t.Fatalf("old session must be logged out after rotation, got %d", w.Code)
+	}
+}

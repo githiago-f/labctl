@@ -1,0 +1,13 @@
+{{define "peer.html"}}{{template "head" (dict "Title" .Name)}}{{template "nav" (dict "Domain" .Domain "Page" "wireguard")}}
+<h1>{{.Name}}</h1>
+<div class="grid2">
+<div class="card"><h2>Scan with the WireGuard app</h2>
+{{if .QR}}<div class="qr">{{safeHTML .QR}}</div>{{else}}<p class="warn">qrencode unavailable — use the config file.</p>{{end}}
+<p class="dim">WireGuard app → Add tunnel → Scan from QR code.</p>
+</div>
+<div class="card"><h2>Config file</h2>
+<pre>{{.Conf}}</pre>
+<p class="row"><a class="btn" href="/wireguard/download?name={{.Name}}">download {{.Name}}.conf</a> <a class="btn" href="/wireguard">back to devices</a></p>
+</div>
+</div>
+{{template "foot"}}{{end}}

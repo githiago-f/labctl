@@ -1,0 +1,5 @@
+{{define "output.html"}}{{template "head" (dict "Title" .Title)}}{{template "nav" (dict "Domain" .Domain "Page" "")}}
+<h1>{{.Title}}</h1>
+<pre>{{.Output}}</pre>
+<p><a class="btn" href="/">back to status</a></p>
+{{template "foot"}}{{end}}

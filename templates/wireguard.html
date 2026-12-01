@@ -1,0 +1,22 @@
+{{define "wireguard.html"}}{{template "head" (dict "Title" "devices")}}{{template "nav" (dict "Domain" .Domain "Page" "wireguard" "Flash" .Flash)}}
+<h1>WireGuard devices</h1>
+<div class="card"><h2>Add a device</h2>
+<form method="post" action="/wireguard/add" class="row">
+<input name="name" placeholder="phone, laptop, tablet…" pattern="[A-Za-z0-9_-]{1,32}" required style="max-width:320px">
+<button class="primary" type="submit">Add and show QR</button>
+</form>
+<p class="dim">The device reaches only this box (its services and AdGuard DNS); its other traffic stays outside the tunnel.</p>
+</div>
+<div class="card"><h2>Devices {{if not .WGUp}}<span class="warn">(wg0 not running)</span>{{end}}</h2><div class="scroll"><table>
+<tr><th>device</th><th>address</th><th>last handshake</th><th>transfer</th><th></th></tr>
+{{range .Peers}}<tr>
+<td><b>{{.Name}}</b></td><td class="dim">{{.Address}}</td>
+<td>{{if .LastHandshake}}{{.LastHandshake}}{{else}}<span class="dim">—</span>{{end}}</td>
+<td class="dim">{{.Transfer}}</td>
+<td><div class="row">
+<a class="btn" href="/wireguard/show?name={{.Name}}">QR / config</a>
+<form class="inline" method="post" action="/wireguard/remove"><input type="hidden" name="name" value="{{.Name}}"><button class="danger">remove</button></form>
+</div></td>
+</tr>{{else}}<tr><td colspan="5" class="dim">no devices yet</td></tr>{{end}}
+</table></div></div>
+{{template "foot"}}{{end}}
