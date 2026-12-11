@@ -145,7 +145,7 @@ func lanIP() string {
 }
 
 // syncLabIP keeps LAB_IP in .env equal to the box's current LAN address (DHCP may hand out
-// another one after a reboot) and points AdGuard's lab names at it. LAB_IP_AUTO=off keeps
+// another one after a reboot), points AdGuard's lab names at it and re-creates Caddy. LAB_IP_AUTO=off keeps
 // a hand-set value. Returns whether it changed something.
 func (c config) syncLabIP(detect func() string) (bool, error) {
 	path := filepath.Join(c.homelab, ".env")
@@ -168,6 +168,11 @@ func (c config) syncLabIP(detect func() string) (bool, error) {
 	out, err := c.bootstrapAdguard(vals)
 	if err != nil {
 		return true, fmt.Errorf("bootstrap-adguard: %v: %s", err, out)
+	}
+	// Caddy serves gopush at https://LAB_IP: re-create it so it picks up the new address
+	// (devices that installed gopush from the old address must open the new one)
+	if out, err := run(2*time.Minute, nil, "docker", c.compose("up", "-d", "caddy")...); err != nil {
+		log.Printf("LAB_IP changed but caddy was not re-created: %v: %s", err, out)
 	}
 	return true, nil
 }
