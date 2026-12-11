@@ -51,6 +51,7 @@ func (a *app) routes() http.Handler {
 	mux.Handle("POST /wireguard/remove", a.private(a.removePeer))
 	mux.Handle("GET /wireguard/show", a.private(a.showPeer))
 	mux.Handle("GET /wireguard/download", a.private(a.downloadPeer))
+	mux.Handle("GET /tasks", a.private(a.tasks))
 	mux.Handle("GET /settings", a.private(a.settings))
 	mux.Handle("POST /settings", a.private(a.saveSettings))
 	mux.Handle("POST /settings/apply", a.private(a.applySettings))

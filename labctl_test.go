@@ -232,3 +232,46 @@ func TestSyncLabIP(t *testing.T) {
 		t.Fatal("LAB_IP_AUTO=off still rewrote LAB_IP")
 	}
 }
+
+func TestTaskBoard(t *testing.T) {
+	a, dir := testApp(t)
+	h := a.routes()
+	write := func(store, name, body string) {
+		p := filepath.Join(dir, "ztask", store, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+	}
+	write("desktop", "tasks/T-1.json", `{"id":"T-1","title":"Open <script>x</script>","status":"in_progress","project":"setup","updated":"2026-12-11T10:00:00Z"}`)
+	write("desktop", "tasks/T-2.json", `{"id":"T-2","title":"Finished thing","status":"done","project":"setup","updated":"2026-12-11T11:00:00Z"}`)
+	write("work", "tasks/T-1.json", `{"id":"T-1","title":"Work task","status":"blocked","project":"api","updated":"2026-12-10T10:00:00Z"}`)
+	write("desktop", "log.jsonl", `{"ts":"2026-12-11T10:01:00Z","task":"T-1","kind":"note","msg":"[07:01:00 2026-12-11] Decisão: usar AAAA-MM-DD"}`+"\n"+
+		`{"ts":"2026-12-11T10:02:00Z","task":"T-1","kind":"plan","msg":"write the template"}`+"\n")
+	os.MkdirAll(filepath.Join(dir, "ztask", "desktop.git"), 0o755) // bare repos are not stores
+
+	if w := get(h, "/tasks", nil, nil); w.Code != http.StatusSeeOther {
+		t.Fatalf("board must need the login, got %d", w.Code)
+	}
+	w := post(h, "/login", url.Values{"password": {"correct-horse-battery"}}, "https://admin.lab.home.arpa", nil)
+	c := w.Result().Cookies()[0]
+
+	body := get(h, "/tasks", c, nil).Body.String()
+	for _, want := range []string{"Work task", "Decisão: usar AAAA-MM-DD", "write the template", "abertas (2)", "feito (1)", "&lt;script&gt;"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("open board misses %q", want)
+		}
+	}
+	if strings.Contains(body, "Finished thing") || strings.Contains(body, "<script>x") {
+		t.Fatal("open board shows a done task or unescaped HTML")
+	}
+	if strings.Index(body, "Open &lt;script") > strings.Index(body, "Work task") {
+		t.Fatal("in_progress must come before blocked")
+	}
+	done := get(h, "/tasks?view=done", c, nil).Body.String()
+	if !strings.Contains(done, "Finished thing") || strings.Contains(done, "Work task") {
+		t.Fatal("feito must show only finished tasks")
+	}
+	work := get(h, "/tasks?store=work", c, nil).Body.String()
+	if !strings.Contains(work, "Work task") || strings.Contains(work, "write the template") {
+		t.Fatal("store filter")
+	}
+}

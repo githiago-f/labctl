@@ -38,6 +38,7 @@ label{display:block;color:var(--sub);font-size:13px;margin:10px 0 4px}
 <div class="brand">lab <span>· {{.Domain}}</span></div>
 <nav>
 <a href="/" {{if eq .Page "status"}}class="on"{{end}}>status</a>
+<a href="/tasks" {{if eq .Page "tasks"}}class="on"{{end}}>tasks</a>
 <a href="/wireguard" {{if eq .Page "wireguard"}}class="on"{{end}}>devices</a>
 <a href="/settings" {{if eq .Page "settings"}}class="on"{{end}}>settings</a>
 <a href="https://adguard.{{.Domain}}/">adguard ↗</a>

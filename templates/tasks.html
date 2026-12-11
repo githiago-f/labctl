@@ -1,0 +1,40 @@
+{{define "tasks.html"}}{{template "head" (dict "Title" "tasks")}}{{template "nav" (dict "Domain" .Domain "Page" "tasks" "Flash" .Flash)}}
+<style>
+.board-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:18px}
+.board-bar .btn.on{background:var(--mauve);color:var(--crust);border-color:var(--mauve);font-weight:700}
+.board-bar .sep{width:1px;height:22px;background:var(--s1);margin:0 6px}
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:18px;align-items:start}
+.note{position:relative;color:#1e1e2e;border-radius:3px 3px 14px 3px;padding:14px 14px 12px;box-shadow:0 8px 18px rgba(0,0,0,.35);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.note:nth-child(3n){transform:rotate(-.8deg)}.note:nth-child(3n+1){transform:rotate(.6deg)}
+.note.todo{background:#f9e2af}.note.planned{background:#89dceb}.note.in_progress{background:#a6e3a1}.note.blocked{background:#f38ba8}
+.note.done{background:#cdd6f4;opacity:.92}.note.cancelled{background:#9399b2;opacity:.8}
+.note h3{margin:0 0 6px;font-size:15px;line-height:1.3}
+.note .meta{font-size:11px;opacity:.75;margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap}
+.note .tag{background:rgba(0,0,0,.12);border-radius:5px;padding:0 5px}
+.note .desc{white-space:pre-wrap;margin:0 0 8px}
+.note .sec{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;opacity:.7;margin:8px 0 2px}
+.note ul{margin:0;padding-left:16px}.note li{margin:2px 0}
+.note .foot{display:flex;justify-content:space-between;font-size:11px;opacity:.7;margin-top:10px}
+.note.cancelled h3{text-decoration:line-through}
+</style>
+<h1>Tasks <span class="dim" style="font-size:14px">ztask · sticky notes</span></h1>
+{{if .Error}}<div class="flash error">{{.Error}}</div>{{end}}
+<div class="board-bar">
+<a class="btn {{if not .Done}}on{{end}}" href="/tasks{{if .Store}}?store={{.Store}}{{end}}">abertas ({{.Open}})</a>
+<a class="btn {{if .Done}}on{{end}}" href="/tasks?view=done{{if .Store}}&amp;store={{.Store}}{{end}}">✔ feito ({{.Closed}})</a>
+{{if gt (len .Stores) 1}}<span class="sep"></span>
+<a class="btn {{if not .Store}}on{{end}}" href="/tasks{{if .Done}}?view=done{{end}}">todos</a>
+{{range .Stores}}<a class="btn {{if eq $.Store .}}on{{end}}" href="/tasks?store={{.}}{{if $.Done}}&amp;view=done{{end}}">{{.}}</a>{{end}}{{end}}
+</div>
+{{if not .Stores}}<div class="card"><p>No ztask store has been pushed yet. On each computer run <code>ztask-sync --setup &lt;name&gt; {{"<user>@<box>"}}</code> once (see the README).</p></div>{{end}}
+<div class="board">
+{{range .Tasks}}<article class="note {{.Status}}">
+<h3>{{.Title}}</h3>
+<div class="meta"><b>{{.ID}}</b><span>{{.Project}}</span><span class="tag">{{.Store}}</span>{{if .Priority}}<span class="tag">{{.Priority}}</span>{{end}}<span class="tag">{{.Status}}</span></div>
+{{with .Short}}<p class="desc">{{.}}</p>{{end}}
+{{if .Decisions}}<div class="sec">decisões</div><ul>{{range .Decisions}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if not .Closed}}{{with .Plan}}<div class="sec">próximo passo</div><p class="desc">{{.}}</p>{{end}}{{else}}{{with .LastNote}}<div class="sec">última nota</div><p class="desc">{{.}}</p>{{end}}{{end}}
+<div class="foot"><span>{{range .Tags}}#{{.}} {{end}}</span><span>{{.When}}</span></div>
+</article>{{else}}{{if $.Stores}}<p class="dim">{{if $.Done}}Nothing finished yet.{{else}}No open tasks.{{end}}</p>{{end}}{{end}}
+</div>
+{{template "foot"}}{{end}}
