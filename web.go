@@ -82,14 +82,24 @@ func (a *app) loggedIn(r *http.Request) bool {
 	return a.sessions.valid(c.Value, gen)
 }
 
-// sameOrigin rejects cross-site form posts (CSRF): the browser's Origin must be the lab.
+// sameOrigin rejects cross-site form posts (CSRF): the browser's Origin must be the lab
+// (a lab name, or exactly https://<LAB_IP>:<ipPort>).
 func (a *app) sameOrigin(r *http.Request) bool {
 	o := r.Header.Get("Origin")
 	if o == "" {
 		return false
 	}
 	u, err := url.Parse(o)
-	return err == nil && inLab(u.Host, a.cfg.labDomain)
+	return err == nil && u.Scheme == "https" && (inLab(u.Host, a.cfg.labDomain) || a.cfg.ipHost(u.Host))
+}
+
+// cookieDomain: on lab names the session covers every lab site (adguard.<domain> too);
+// on the bare IP address it is a host-only cookie.
+func (a *app) cookieDomain(r *http.Request) string {
+	if inLab(r.Host, a.cfg.labDomain) {
+		return a.cfg.labDomain
+	}
+	return ""
 }
 
 func (a *app) private(h http.HandlerFunc) http.Handler {
@@ -130,7 +140,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: a.sessions.create(gen), Path: "/",
-		Domain: a.cfg.labDomain, // also sent to adguard.<domain>
+		Domain: a.cookieDomain(r), // lab names: also sent to adguard.<domain>
 		MaxAge: int(sessionTTL.Seconds()), Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
 	if strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") {
@@ -144,7 +154,7 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		a.sessions.drop(c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", Domain: a.cfg.labDomain, MaxAge: -1, Secure: true, HttpOnly: true})
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", Domain: a.cookieDomain(r), MaxAge: -1, Secure: true, HttpOnly: true})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

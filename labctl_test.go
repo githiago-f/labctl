@@ -117,6 +117,7 @@ func testApp(t *testing.T) (*app, string) {
 func post(h http.Handler, path string, form url.Values, origin string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Host = "admin.lab.home.arpa" // the page the form is posted to (Caddy keeps the Host)
 	if origin != "" {
 		r.Header.Set("Origin", origin)
 	}
@@ -273,5 +274,39 @@ func TestTaskBoard(t *testing.T) {
 	work := get(h, "/tasks?store=work", c, nil).Body.String()
 	if !strings.Contains(work, "Work task") || strings.Contains(work, "write the template") {
 		t.Fatal("store filter")
+	}
+}
+
+func TestLoginOnBareLabIP(t *testing.T) {
+	a, dir := testApp(t)
+	os.WriteFile(filepath.Join(dir, ".env"), []byte("LAB_DOMAIN=lab.home.arpa\nLAB_IP=192.168.0.124\nHOMELAB_DIR="+dir+"\n"), 0o600)
+	a.cfg.ipPort = "8443"
+	h := a.routes()
+	pw := url.Values{"password": {"correct-horse-battery"}, "next": {"/tasks"}}
+	at := func(host, origin string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/login", strings.NewReader(pw.Encode()))
+		r.Host = host
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	w := at("192.168.0.124:8443", "https://192.168.0.124:8443")
+	cookies := w.Result().Cookies()
+	if w.Code != http.StatusSeeOther || len(cookies) != 1 || cookies[0].Domain != "" || !cookies[0].Secure || !cookies[0].HttpOnly {
+		t.Fatalf("login on the IP: %d %+v", w.Code, cookies)
+	}
+	if loc := w.Header().Get("Location"); loc != "/tasks" {
+		t.Fatalf("redirect %q", loc)
+	}
+	for _, origin := range []string{"https://192.168.0.124", "https://192.168.0.124:9999", "http://192.168.0.124:8443", "https://192.168.0.99:8443", "https://evil.example"} {
+		if w := at("192.168.0.124:8443", origin); w.Code != http.StatusForbidden {
+			t.Fatalf("origin %s must be refused, got %d", origin, w.Code)
+		}
+	}
+	// lab names keep the domain-wide cookie (it also opens AdGuard)
+	if c := at("admin.lab.home.arpa", "https://admin.lab.home.arpa").Result().Cookies(); len(c) != 1 || c[0].Domain != "lab.home.arpa" {
+		t.Fatalf("lab-name cookie: %+v", c)
 	}
 }

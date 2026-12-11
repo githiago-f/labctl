@@ -26,6 +26,7 @@ type config struct {
 	wgDir      string // /etc/wireguard
 	labDomain  string // lab.home.arpa
 	adguardURL string // http://127.0.0.1:3000
+	ipPort     string // Caddy also serves this page at https://<LAB_IP>:<ipPort>
 }
 
 func env(key, def string) string {
@@ -42,10 +43,22 @@ func loadConfig() config {
 		wgDir:      env("WG_DIR", "/etc/wireguard"),
 		labDomain:  env("LAB_DOMAIN", "lab.home.arpa"),
 		adguardURL: env("ADGUARD_URL", "http://127.0.0.1:3000"),
+		ipPort:     env("ADMIN_IP_PORT", "8443"),
 	}
 }
 
 func (c config) hashFile() string { return filepath.Join(c.homelab, "admin.hash") }
+
+// ipHost reports whether host is the page's address on the bare LAN IP
+// (https://<LAB_IP>:<ipPort>, for devices that do not use the lab's DNS). LAB_IP is read
+// from .env each time, since it is kept up to date while labctl runs.
+func (c config) ipHost(host string) bool {
+	vals, _, err := readEnv(filepath.Join(c.homelab, ".env"))
+	if err != nil || vals["LAB_IP"] == "" || c.ipPort == "" {
+		return false
+	}
+	return strings.EqualFold(host, vals["LAB_IP"]+":"+c.ipPort)
+}
 
 func main() {
 	cfg := loadConfig()
