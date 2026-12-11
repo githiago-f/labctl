@@ -339,6 +339,9 @@ func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		nv := strings.TrimSpace(v[0])
+		if k == "ADGUARD_ALLOWED_CLIENTS" { // setup sources .env with bash: no spaces
+			nv = strings.Join(strings.Fields(strings.ReplaceAll(nv, ",", " ")), ",")
+		}
 		if secretKey(k) {
 			if r.PostForm.Get("clear_"+k) != "" {
 				updates[k] = ""
