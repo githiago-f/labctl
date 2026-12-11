@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -195,5 +196,39 @@ func TestLoginFlow(t *testing.T) {
 	setPassword(a.cfg.hashFile(), "a-brand-new-password")
 	if w := get(h, "/settings", c, nil); w.Code != http.StatusSeeOther {
 		t.Fatalf("old session must be logged out after rotation, got %d", w.Code)
+	}
+}
+
+func TestSyncLabIP(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not installed (golang:alpine build stage)")
+	}
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	os.WriteFile(envPath, []byte("# lab\nLAB_DOMAIN=lab.test\nLAB_IP=192.168.1.10\nLAB_IP_AUTO=on\n"), 0o600)
+	// stands in for bootstrap-adguard.sh: records the LAB_IP it was given
+	os.WriteFile(filepath.Join(dir, "bootstrap-adguard.sh"), []byte("echo \"$LAB_IP\" > \"$(dirname \"$0\")/applied\"\n"), 0o755)
+	c := config{homelab: dir, adguardURL: "http://127.0.0.1:1"}
+
+	if changed, err := c.syncLabIP(func() string { return "192.168.1.10" }); changed || err != nil {
+		t.Fatalf("same address: changed=%v err=%v", changed, err)
+	}
+	if changed, err := c.syncLabIP(func() string { return "" }); changed || err != nil {
+		t.Fatalf("no network: changed=%v err=%v", changed, err)
+	}
+	if changed, err := c.syncLabIP(func() string { return "192.168.1.42" }); !changed || err != nil {
+		t.Fatalf("new lease: changed=%v err=%v", changed, err)
+	}
+	vals, lines, _ := readEnv(envPath)
+	if vals["LAB_IP"] != "192.168.1.42" || lines[0] != "# lab" {
+		t.Fatalf(".env not updated in place: %v", lines)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "applied")); strings.TrimSpace(string(b)) != "192.168.1.42" {
+		t.Fatalf("AdGuard rewrites not re-applied: %q", b)
+	}
+
+	writeEnv(envPath, map[string]string{"LAB_IP_AUTO": "off"})
+	if changed, _ := c.syncLabIP(func() string { return "10.0.0.9" }); changed {
+		t.Fatal("LAB_IP_AUTO=off still rewrote LAB_IP")
 	}
 }

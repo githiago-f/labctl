@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -99,18 +102,82 @@ func (c config) apply() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	args := []string{}
-	if vals["PROTON_WIREGUARD_PRIVATE_KEY"] != "" {
-		args = append(args, "--profile", "vpn")
-	}
+	args := c.profiles(vals)
 	args = append(args, "up", "-d", "--remove-orphans")
 	out, err := run(5*time.Minute, nil, "docker", c.compose(args...)...)
 	if err != nil {
 		return out, err
 	}
-	b, err := run(3*time.Minute, []string{"ADGUARD_URL=" + c.adguardURL, "LAB_DOMAIN=" + vals["LAB_DOMAIN"], "LAB_IP=" + vals["LAB_IP"]},
-		"bash", filepath.Join(c.homelab, "bootstrap-adguard.sh"))
+	b, err := c.bootstrapAdguard(vals)
 	return out + b, err
+}
+
+// profiles are the optional services that are on: the Proton VPN when its key is set,
+// gopush when setup installed its source.
+func (c config) profiles(vals map[string]string) []string {
+	var args []string
+	if vals["PROTON_WIREGUARD_PRIVATE_KEY"] != "" {
+		args = append(args, "--profile", "vpn")
+	}
+	if _, err := os.Stat(filepath.Join(c.homelab, "gopush", "Dockerfile")); err == nil {
+		args = append(args, "--profile", "gopush")
+	}
+	return args
+}
+
+func (c config) bootstrapAdguard(vals map[string]string) (string, error) {
+	return run(3*time.Minute, []string{"ADGUARD_URL=" + c.adguardURL, "LAB_DOMAIN=" + vals["LAB_DOMAIN"], "LAB_IP=" + vals["LAB_IP"]},
+		"bash", filepath.Join(c.homelab, "bootstrap-adguard.sh"))
+}
+
+// ---------------------------------------------------------------- LAB_IP
+
+// lanIP is the address this box uses to reach the internet: its LAN address (no packet
+// is sent; labctl runs on the host network).
+func lanIP() string {
+	conn, err := net.Dial("udp4", "1.1.1.1:53")
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	return conn.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
+// syncLabIP keeps LAB_IP in .env equal to the box's current LAN address (DHCP may hand out
+// another one after a reboot) and points AdGuard's lab names at it. LAB_IP_AUTO=off keeps
+// a hand-set value. Returns whether it changed something.
+func (c config) syncLabIP(detect func() string) (bool, error) {
+	path := filepath.Join(c.homelab, ".env")
+	vals, _, err := readEnv(path)
+	if err != nil {
+		return false, err
+	}
+	if strings.EqualFold(vals["LAB_IP_AUTO"], "off") {
+		return false, nil
+	}
+	ip := detect()
+	if ip == "" || ip == vals["LAB_IP"] {
+		return false, nil
+	}
+	if err := writeEnv(path, map[string]string{"LAB_IP": ip}); err != nil {
+		return false, err
+	}
+	log.Printf("LAB_IP changed %q -> %s; updating AdGuard's lab names", vals["LAB_IP"], ip)
+	vals["LAB_IP"] = ip
+	out, err := c.bootstrapAdguard(vals)
+	if err != nil {
+		return true, fmt.Errorf("bootstrap-adguard: %v: %s", err, out)
+	}
+	return true, nil
+}
+
+func (c config) watchLabIP(every time.Duration) {
+	for {
+		if _, err := c.syncLabIP(lanIP); err != nil {
+			log.Printf("LAB_IP sync: %v", err)
+		}
+		time.Sleep(every)
+	}
 }
 
 // ---------------------------------------------------------------- .env
@@ -170,6 +237,12 @@ func writeEnv(path string, updates map[string]string) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return err
+	}
+	// labctl runs as root: keep the file owned by the user, or setup.sh can no longer read it
+	if fi, err := os.Stat(path); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			_ = os.Lchown(tmp, int(st.Uid), int(st.Gid))
+		}
 	}
 	return os.Rename(tmp, path)
 }

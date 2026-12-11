@@ -2,7 +2,8 @@
 // LAN (private ranges and WireGuard only) and also uses it to protect AdGuard (forward_auth),
 // so one login covers both. The password is a bcrypt hash in $HOMELAB_DIR/admin.hash, set
 // with `labctl passwd` (stdin) — normally by `lab-rotate` from the desktop, through Proton
-// Pass. Changing it logs every session out.
+// Pass. Changing it logs every session out. It also keeps LAB_IP in .env equal to the
+// box's LAN address (checked every minute), so a new DHCP lease after a reboot fixes itself.
 //
 //	labctl serve     run the web UI (default)
 //	labctl passwd    read a new password from stdin and store its hash
@@ -84,6 +85,7 @@ func passwd(cfg config) error {
 
 func serve(cfg config) {
 	app := newApp(cfg)
+	go cfg.watchLabIP(time.Minute)
 	srv := &http.Server{
 		Addr:              cfg.listen,
 		Handler:           app.routes(),
