@@ -126,7 +126,8 @@ func (c config) profiles(vals map[string]string) []string {
 }
 
 func (c config) bootstrapAdguard(vals map[string]string) (string, error) {
-	return run(3*time.Minute, []string{"ADGUARD_URL=" + c.adguardURL, "LAB_DOMAIN=" + vals["LAB_DOMAIN"], "LAB_IP=" + vals["LAB_IP"]},
+	return run(3*time.Minute, []string{"ADGUARD_URL=" + c.adguardURL, "LAB_DOMAIN=" + vals["LAB_DOMAIN"],
+		"LAB_IP=" + vals["LAB_IP"], "ADGUARD_ALLOWED_CLIENTS=" + vals["ADGUARD_ALLOWED_CLIENTS"]},
 		"bash", filepath.Join(c.homelab, "bootstrap-adguard.sh"))
 }
 
