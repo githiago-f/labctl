@@ -113,7 +113,7 @@ func (c config) apply() (string, error) {
 }
 
 // profiles are the optional services that are on: the Proton VPN when its key is set,
-// gopush when setup installed its source.
+// gopush when setup installed its source, the ztask worker when its binary is there.
 func (c config) profiles(vals map[string]string) []string {
 	var args []string
 	if vals["PROTON_WIREGUARD_PRIVATE_KEY"] != "" {
@@ -121,6 +121,9 @@ func (c config) profiles(vals map[string]string) []string {
 	}
 	if _, err := os.Stat(filepath.Join(c.homelab, "gopush", "Dockerfile")); err == nil {
 		args = append(args, "--profile", "gopush")
+	}
+	if _, err := os.Stat(filepath.Join(c.homelab, "ztask-worker", "bin", "ztask")); err == nil {
+		args = append(args, "--profile", "ztask-worker")
 	}
 	return args
 }
