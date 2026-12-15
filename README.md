@@ -42,3 +42,12 @@ It is deployed by the home lab setup in
 [dev-environment-setup](https://github.com/githiago-f/dev-environment-setup)
 (`setup.sh --profile server`). That setup builds it with Docker (host network, NET_ADMIN for
 `wg syncconf`) and mounts `panel/` into control-pane.
+
+## License
+
+Copyright (C) 2026 githiago-f
+
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only). You may use, change and
+share it, but any program that includes it, or a changed version of it, must be published
+under the same license with its source code. That also applies when people only use it over
+a network (a web service), not only when it is distributed.
