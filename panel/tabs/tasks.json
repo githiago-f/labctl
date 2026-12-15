@@ -1,0 +1,23 @@
+{
+  "title": "tasks",
+  "order": 60,
+  "widgets": [
+    {"type": "cards", "source": "tasks", "rows": "tasks", "key": "{store}/{id}",
+     "title": "{title}",
+     "color": {"field": "status", "map": {"todo": "yellow", "planned": "sky", "in_progress": "green", "blocked": "red", "done": "text", "cancelled": "o2"}},
+     "class": [["closed", "closed"], ["status == cancelled", "cancelled"]],
+     "meta": ["{id}", "{project}"], "tags": ["{store}", "{priority}", "{status}"],
+     "body": "{description|clip:280}",
+     "sections": [
+       {"label": "decisões", "list": "decisions"},
+       {"label": "próximo passo", "text": "{plan}", "when": "!closed"},
+       {"label": "última nota", "text": "{lastNote}", "when": "closed"}
+     ],
+     "footer": "{tags|join: #|prefix:#}", "right": "{updated|datetime}",
+     "filters": [
+       {"field": "closed", "options": [{"label": "abertas", "value": false}, {"label": "✔ feito", "value": true}]},
+       {"field": "store", "all": "todos"}
+     ],
+     "empty": "Nothing here. A computer shows up once it runs  ztask-sync --setup <name> <user>@<box>  (see the README)."}
+  ]
+}

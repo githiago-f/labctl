@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -12,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,69 +29,8 @@ func run(timeout time.Duration, env []string, name string, args ...string) (stri
 
 // ---------------------------------------------------------------- docker compose
 
-type service struct {
-	Name   string
-	State  string
-	Status string
-	Health string
-}
-
 func (c config) compose(args ...string) []string {
 	return append([]string{"compose", "--project-directory", c.homelab}, args...)
-}
-
-// parseComposePS reads `docker compose ps --format json`: one JSON object per line
-// (newer compose) or a single JSON array (older).
-func parseComposePS(out string) []service {
-	type row struct{ Service, State, Status, Health string }
-	var rows []row
-	trimmed := strings.TrimSpace(out)
-	if strings.HasPrefix(trimmed, "[") {
-		_ = json.Unmarshal([]byte(trimmed), &rows)
-	} else {
-		sc := bufio.NewScanner(strings.NewReader(trimmed))
-		for sc.Scan() {
-			var r row
-			if json.Unmarshal(sc.Bytes(), &r) == nil && r.Service != "" {
-				rows = append(rows, r)
-			}
-		}
-	}
-	svcs := make([]service, 0, len(rows))
-	for _, r := range rows {
-		svcs = append(svcs, service{Name: r.Service, State: r.State, Status: r.Status, Health: r.Health})
-	}
-	sort.Slice(svcs, func(i, j int) bool { return svcs[i].Name < svcs[j].Name })
-	return svcs
-}
-
-func (c config) services() ([]service, error) {
-	out, err := run(20*time.Second, nil, "docker", c.compose("ps", "--all", "--format", "json")...)
-	if err != nil {
-		return nil, fmt.Errorf("docker compose ps: %v: %s", err, out)
-	}
-	return parseComposePS(out), nil
-}
-
-func (c config) knownService(name string) bool {
-	svcs, err := c.services()
-	if err != nil {
-		return false
-	}
-	for _, s := range svcs {
-		if s.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func (c config) restart(name string) (string, error) {
-	return run(2*time.Minute, nil, "docker", c.compose("restart", name)...)
-}
-
-func (c config) logs(name string) (string, error) {
-	return run(20*time.Second, nil, "docker", c.compose("logs", "--tail", "200", "--no-color", name)...)
 }
 
 // apply re-creates what changed after a settings edit, then re-checks AdGuard.
@@ -113,7 +50,8 @@ func (c config) apply() (string, error) {
 }
 
 // profiles are the optional services that are on: the Proton VPN when its key is set,
-// gopush when setup installed its source, the ztask worker when its binary is there.
+// gopush and control-pane when setup installed their source, the ztask worker when its
+// binary is there. A profile left out here would be removed by Apply (--remove-orphans).
 func (c config) profiles(vals map[string]string) []string {
 	var args []string
 	if vals["PROTON_WIREGUARD_PRIVATE_KEY"] != "" {
@@ -121,6 +59,9 @@ func (c config) profiles(vals map[string]string) []string {
 	}
 	if _, err := os.Stat(filepath.Join(c.homelab, "gopush", "Dockerfile")); err == nil {
 		args = append(args, "--profile", "gopush")
+	}
+	if _, err := os.Stat(filepath.Join(c.homelab, "control-pane", "Dockerfile")); err == nil {
+		args = append(args, "--profile", "control-pane")
 	}
 	if _, err := os.Stat(filepath.Join(c.homelab, "ztask-worker", "bin", "ztask")); err == nil {
 		args = append(args, "--profile", "ztask-worker")
@@ -259,11 +200,11 @@ func writeEnv(path string, updates map[string]string) error {
 // ---------------------------------------------------------------- WireGuard
 
 type peer struct {
-	Name          string
-	Address       string
-	PublicKey     string
-	LastHandshake string
-	Transfer      string
+	Name          string `json:"name"`
+	Address       string `json:"address"`
+	PublicKey     string `json:"publicKey"`
+	LastHandshake string `json:"lastHandshake"`
+	Transfer      string `json:"transfer"`
 }
 
 var peerName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)

@@ -1,0 +1,28 @@
+{
+  "title": "devices",
+  "order": 50,
+  "widgets": [
+    {"type": "box", "title": "WireGuard devices", "color": "teal", "source": "wireguard",
+     "note": "{up|yesno:wg0 up/wg0 not running} · {peers|len} device(s)",
+     "children": [
+       {"type": "buttons", "items": [{"label": "add a device…", "primary": true, "action": "wireguard-add"}]},
+       {"type": "text", "dim": true, "text": "A device reaches only this box (its services and AdGuard DNS); its other traffic stays outside the tunnel."},
+       {"type": "table", "class": "spaced", "rows": "peers", "key": "{name}", "sort": "name", "empty": "no devices yet",
+        "columns": [
+          {"label": "device", "value": "{name}", "sort": "name", "asc": true, "class": [["true", "strong"]]},
+          {"label": "address", "value": "{address}", "class": [["true", "dim"]]},
+          {"label": "last handshake", "value": "{lastHandshake|or:—}"},
+          {"label": "transfer", "value": "{transfer}", "class": [["true", "dim"]], "narrow": false, "grow": true}
+        ],
+        "buttons": [
+          {"label": "QR / config", "open": {"title": "{name}", "widgets": [
+            {"type": "image", "source": "wireguard-config", "params": {"name": "{name}"}, "value": "qr", "alt": "WireGuard QR code"},
+            {"type": "group", "source": "wireguard-config", "params": {"name": "{name}"}, "children": [
+              {"type": "text", "dim": true, "text": "WireGuard app → Add tunnel → Scan from QR code."},
+              {"type": "pre", "value": "{conf}"},
+              {"type": "download", "label": "download {name}.conf", "value": "conf", "filename": "{name}.conf"}]}]}},
+          {"label": "remove", "danger": true, "action": "wireguard-remove", "params": {"name": "{name}"}}
+        ]}
+     ]}
+  ]
+}

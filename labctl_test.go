@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -56,19 +57,6 @@ func TestSafeNext(t *testing.T) {
 		if got := safeNext(in, d); got != want {
 			t.Errorf("safeNext(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestParseComposePS(t *testing.T) {
-	lines := `{"Service":"caddy","State":"running","Status":"Up 2 hours","Health":""}
-{"Service":"adguardhome","State":"exited","Status":"Exited (1)","Health":""}`
-	got := parseComposePS(lines)
-	if len(got) != 2 || got[0].Name != "adguardhome" || got[1].State != "running" {
-		t.Fatalf("lines format: %+v", got)
-	}
-	arr := `[{"Service":"labctl","State":"running","Status":"Up","Health":"healthy"}]`
-	if got := parseComposePS(arr); len(got) != 1 || got[0].Health != "healthy" {
-		t.Fatalf("array format: %+v", got)
 	}
 }
 
@@ -129,6 +117,21 @@ func post(h http.Handler, path string, form url.Values, origin string, cookie *h
 	return w
 }
 
+func postJSON(h http.Handler, path, body, origin string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Host = "admin.lab.home.arpa"
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
 func get(h http.Handler, path string, cookie *http.Cookie, hdr map[string]string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("GET", path, nil)
 	for k, v := range hdr {
@@ -147,8 +150,8 @@ func TestLoginFlow(t *testing.T) {
 	h := a.routes()
 	origin := "https://admin.lab.home.arpa"
 
-	if w := get(h, "/settings", nil, nil); w.Code != http.StatusSeeOther || !strings.HasPrefix(w.Header().Get("Location"), "/login") {
-		t.Fatalf("anonymous must be sent to login, got %d %s", w.Code, w.Header().Get("Location"))
+	if w := get(h, "/api/settings", nil, nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous API call must be refused, got %d", w.Code)
 	}
 	if w := post(h, "/login", url.Values{"password": {"correct-horse-battery"}}, "https://evil.example", nil); w.Code != http.StatusForbidden {
 		t.Fatalf("cross-site login must be refused, got %d", w.Code)
@@ -167,19 +170,32 @@ func TestLoginFlow(t *testing.T) {
 	c := cookies[0]
 
 	// settings: the secret value must never reach the browser
-	w = get(h, "/settings", c, nil)
-	if w.Code != 200 || strings.Contains(w.Body.String(), "supersecret") || !strings.Contains(w.Body.String(), "PROTON_WIREGUARD_PRIVATE_KEY") {
-		t.Fatalf("settings page: code %d, leaks secret: %v", w.Code, strings.Contains(w.Body.String(), "supersecret"))
+	w = get(h, "/api/settings", c, nil)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "supersecret") || !strings.Contains(w.Body.String(), `"key":"PROTON_WIREGUARD_PRIVATE_KEY","value":"","secret":true,"set":true`) {
+		t.Fatalf("settings: code %d, body %s", w.Code, w.Body)
 	}
 	// a POST from another site with a valid cookie is refused (CSRF)
-	if w := post(h, "/settings", url.Values{"env_LAB_DOMAIN": {"x"}}, "https://evil.example", c); w.Code != http.StatusForbidden {
+	if w := postJSON(h, "/api/settings", `{"values":{"LAB_DOMAIN":"x"}}`, "https://evil.example", c); w.Code != http.StatusForbidden {
 		t.Fatalf("CSRF post must be refused, got %d", w.Code)
 	}
-	// empty secret field keeps the value; HOMELAB_DIR is read-only
-	post(h, "/settings", url.Values{"env_LAB_DOMAIN": {"lab.home.arpa"}, "env_PROTON_WIREGUARD_PRIVATE_KEY": {""}, "env_HOMELAB_DIR": {"/tmp/evil"}}, origin, c)
+	// HOMELAB_DIR is read-only; keys that are not in .env cannot be added
+	for _, body := range []string{`{"values":{"HOMELAB_DIR":"/tmp/evil"}}`, `{"values":{"EVIL":"1"}}`} {
+		if w := postJSON(h, "/api/settings", body, origin, c); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s must be refused, got %d", body, w.Code)
+		}
+	}
+	// an empty secret keeps the value; clear empties it
+	if w := postJSON(h, "/api/settings", `{"values":{"LAB_DOMAIN":"lab.home.arpa","PROTON_WIREGUARD_PRIVATE_KEY":""}}`, origin, c); w.Code != 200 {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
 	vals, _, _ := readEnv(filepath.Join(a.cfg.homelab, ".env"))
 	if vals["PROTON_WIREGUARD_PRIVATE_KEY"] != "supersecret" || vals["HOMELAB_DIR"] != a.cfg.homelab {
 		t.Fatalf("settings save changed protected values: %v", vals)
+	}
+	postJSON(h, "/api/settings", `{"values":{},"clear":["PROTON_WIREGUARD_PRIVATE_KEY","LAB_DOMAIN"]}`, origin, c)
+	vals, _, _ = readEnv(filepath.Join(a.cfg.homelab, ".env"))
+	if vals["PROTON_WIREGUARD_PRIVATE_KEY"] != "" || vals["LAB_DOMAIN"] != "lab.home.arpa" {
+		t.Fatalf("clear: only secrets can be cleared: %v", vals)
 	}
 
 	// forward_auth: logged in passes, anonymous goes to the admin login and back
@@ -195,7 +211,7 @@ func TestLoginFlow(t *testing.T) {
 	// rotating the password logs the session out
 	time.Sleep(10 * time.Millisecond)
 	setPassword(a.cfg.hashFile(), "a-brand-new-password")
-	if w := get(h, "/settings", c, nil); w.Code != http.StatusSeeOther {
+	if w := get(h, "/api/settings", c, nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("old session must be logged out after rotation, got %d", w.Code)
 	}
 }
@@ -249,31 +265,28 @@ func TestTaskBoard(t *testing.T) {
 		`{"ts":"2026-12-11T10:02:00Z","task":"T-1","kind":"plan","msg":"write the template"}`+"\n")
 	os.MkdirAll(filepath.Join(dir, "ztask", "desktop.git"), 0o755) // bare repos are not stores
 
-	if w := get(h, "/tasks", nil, nil); w.Code != http.StatusSeeOther {
+	if w := get(h, "/api/tasks", nil, nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("board must need the login, got %d", w.Code)
 	}
 	w := post(h, "/login", url.Values{"password": {"correct-horse-battery"}}, "https://admin.lab.home.arpa", nil)
 	c := w.Result().Cookies()[0]
 
-	body := get(h, "/tasks", c, nil).Body.String()
-	for _, want := range []string{"Work task", "Decisão: usar AAAA-MM-DD", "write the template", "abertas (2)", "feito (1)", "&lt;script&gt;"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("open board misses %q", want)
-		}
+	var got struct {
+		Tasks  []ztaskTask
+		Stores []string
 	}
-	if strings.Contains(body, "Finished thing") || strings.Contains(body, "<script>x") {
-		t.Fatal("open board shows a done task or unescaped HTML")
+	if err := json.Unmarshal(get(h, "/api/tasks", c, nil).Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Index(body, "Open &lt;script") > strings.Index(body, "Work task") {
-		t.Fatal("in_progress must come before blocked")
+	if len(got.Tasks) != 3 || strings.Join(got.Stores, ",") != "desktop,work" {
+		t.Fatalf("%+v", got)
 	}
-	done := get(h, "/tasks?view=done", c, nil).Body.String()
-	if !strings.Contains(done, "Finished thing") || strings.Contains(done, "Work task") {
-		t.Fatal("feito must show only finished tasks")
+	// open first (in_progress before blocked), finished last; decisions and plan attached
+	if got.Tasks[0].Store != "desktop" || got.Tasks[1].Title != "Work task" || !got.Tasks[2].IsClosed {
+		t.Fatalf("order: %+v", got.Tasks)
 	}
-	work := get(h, "/tasks?store=work", c, nil).Body.String()
-	if !strings.Contains(work, "Work task") || strings.Contains(work, "write the template") {
-		t.Fatal("store filter")
+	if len(got.Tasks[0].Decisions) != 1 || got.Tasks[0].Plan != "write the template" {
+		t.Fatalf("log not merged: %+v", got.Tasks[0])
 	}
 }
 

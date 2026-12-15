@@ -1,4 +1,4 @@
-module labctl
+module github.com/githiago-f/labctl
 
 go 1.26.0
 

@@ -1,7 +1,14 @@
 package main
 
+// labctl's HTTP side: the login (the only page it still draws), /auth/check for Caddy and
+// control-pane, and a JSON API that control-pane's tabs call (panel/tabs/*.json). The API is
+// not published by Caddy: control-pane calls it on loopback with the visitor's session cookie
+// and Origin, so every check below still applies.
+
 import (
 	"embed"
+	"encoding/json"
+	"errors"
 	"html/template"
 	"log"
 	"net/http"
@@ -22,16 +29,7 @@ type app struct {
 }
 
 func newApp(cfg config) *app {
-	tpl := template.Must(template.New("").Funcs(template.FuncMap{
-		"safeHTML": func(s string) template.HTML { return template.HTML(s) }, // only for qrencode SVG
-		"dict": func(kv ...any) map[string]any {
-			m := map[string]any{}
-			for i := 0; i+1 < len(kv); i += 2 {
-				m[kv[i].(string)] = kv[i+1]
-			}
-			return m
-		},
-	}).ParseFS(templateFS, "templates/*.html"))
+	tpl := template.Must(template.New("").ParseFS(templateFS, "templates/*.html"))
 	return &app{cfg: cfg, sessions: newSessions(), tpl: tpl}
 }
 
@@ -43,18 +41,14 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /auth/check", a.authCheck)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 
-	mux.Handle("GET /{$}", a.private(a.dashboard))
-	mux.Handle("POST /services/restart", a.private(a.restartService))
-	mux.Handle("GET /services/logs", a.private(a.serviceLogs))
-	mux.Handle("GET /wireguard", a.private(a.wireguard))
-	mux.Handle("POST /wireguard/add", a.private(a.addPeer))
-	mux.Handle("POST /wireguard/remove", a.private(a.removePeer))
-	mux.Handle("GET /wireguard/show", a.private(a.showPeer))
-	mux.Handle("GET /wireguard/download", a.private(a.downloadPeer))
-	mux.Handle("GET /tasks", a.private(a.tasks))
-	mux.Handle("GET /settings", a.private(a.settings))
-	mux.Handle("POST /settings", a.private(a.saveSettings))
-	mux.Handle("POST /settings/apply", a.private(a.applySettings))
+	mux.Handle("GET /api/wireguard", a.api(a.apiPeers))
+	mux.Handle("GET /api/wireguard/config", a.api(a.apiPeerConfig))
+	mux.Handle("POST /api/wireguard/add", a.api(a.apiAddPeer))
+	mux.Handle("POST /api/wireguard/remove", a.api(a.apiRemovePeer))
+	mux.Handle("GET /api/settings", a.api(a.apiSettings))
+	mux.Handle("POST /api/settings", a.api(a.apiSaveSettings))
+	mux.Handle("POST /api/settings/apply", a.api(a.apiApply))
+	mux.Handle("GET /api/tasks", a.api(a.apiTasks))
 	return securityHeaders(mux)
 }
 
@@ -82,8 +76,8 @@ func (a *app) loggedIn(r *http.Request) bool {
 	return a.sessions.valid(c.Value, gen)
 }
 
-// sameOrigin rejects cross-site form posts (CSRF): the browser's Origin must be the lab
-// (a lab name, or exactly https://<LAB_IP>:<ipPort>).
+// sameOrigin rejects cross-site posts (CSRF): the browser's Origin must be the lab (a lab
+// name, or exactly https://<LAB_IP>:<ipPort>).
 func (a *app) sameOrigin(r *http.Request) bool {
 	o := r.Header.Get("Origin")
 	if o == "" {
@@ -102,14 +96,14 @@ func (a *app) cookieDomain(r *http.Request) string {
 	return ""
 }
 
-func (a *app) private(h http.HandlerFunc) http.Handler {
+func (a *app) api(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.loggedIn(r) {
-			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+			fail(w, http.StatusUnauthorized, errors.New("not logged in"))
 			return
 		}
 		if r.Method == http.MethodPost && !a.sameOrigin(r) {
-			http.Error(w, "cross-site request refused", http.StatusForbidden)
+			fail(w, http.StatusForbidden, errors.New("cross-site request refused"))
 			return
 		}
 		h(w, r)
@@ -118,11 +112,13 @@ func (a *app) private(h http.HandlerFunc) http.Handler {
 
 func (a *app) loginPage(w http.ResponseWriter, r *http.Request) {
 	_, err := passwordGeneration(a.cfg.hashFile())
-	a.render(w, "login.html", map[string]any{
-		"Next":       r.URL.Query().Get("next"),
-		"NoPassword": err != nil,
-		"Failed":     r.URL.Query().Get("failed") != "",
-	})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := a.tpl.ExecuteTemplate(w, "login.html", map[string]any{
+		"Domain": a.cfg.labDomain, "Next": r.URL.Query().Get("next"),
+		"NoPassword": err != nil, "Failed": r.URL.Query().Get("failed") != "",
+	}); err != nil {
+		log.Printf("login page: %v", err)
+	}
 }
 
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
@@ -158,8 +154,8 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-// authCheck is Caddy's forward_auth target for other lab sites (AdGuard): 200 lets the
-// request through, otherwise the browser is sent to the admin login and back.
+// authCheck is Caddy's forward_auth target for other lab sites (AdGuard), and control-pane's
+// session check: 200 lets the request through, otherwise the browser is sent to the login.
 func (a *app) authCheck(w http.ResponseWriter, r *http.Request) {
 	if a.loggedIn(r) {
 		w.WriteHeader(http.StatusOK)
@@ -178,119 +174,101 @@ func (a *app) authCheck(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, login, http.StatusFound)
 }
 
-// ---------------------------------------------------------------- pages
+// ---------------------------------------------------------------- JSON
 
-func (a *app) render(w http.ResponseWriter, name string, data map[string]any) {
-	if data == nil {
-		data = map[string]any{}
-	}
-	data["Domain"] = a.cfg.labDomain
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := a.tpl.ExecuteTemplate(w, name, data); err != nil {
-		log.Printf("render %s: %v", name, err)
+func reply(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("reply: %v", err)
 	}
 }
 
-func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
-	svcs, err := a.cfg.services()
-	peers, wgUp := a.cfg.peers()
-	data := map[string]any{"Services": svcs, "Peers": peers, "WGUp": wgUp, "Flash": r.URL.Query().Get("flash")}
-	if err != nil {
-		data["Error"] = err.Error()
-	}
-	a.render(w, "dashboard.html", data)
+func fail(w http.ResponseWriter, code int, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
-func (a *app) restartService(w http.ResponseWriter, r *http.Request) {
-	name := r.FormValue("service")
-	if !a.cfg.knownService(name) {
-		http.Error(w, "unknown service", http.StatusBadRequest)
-		return
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, errors.New("bad request"))
+		return false
 	}
-	if out, err := a.cfg.restart(name); err != nil {
-		a.render(w, "output.html", map[string]any{"Title": "Restart " + name + " failed", "Output": out + err.Error()})
-		return
-	}
-	http.Redirect(w, r, "/?flash="+url.QueryEscape(name+" restarted"), http.StatusSeeOther)
+	return true
 }
 
-func (a *app) serviceLogs(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("service")
-	if !a.cfg.knownService(name) {
-		http.Error(w, "unknown service", http.StatusBadRequest)
-		return
-	}
-	out, err := a.cfg.logs(name)
-	if err != nil {
-		out += err.Error()
-	}
-	a.render(w, "output.html", map[string]any{"Title": "Logs: " + name + " (last 200 lines)", "Output": out})
-}
+// ---------------------------------------------------------------- WireGuard
 
-func (a *app) wireguard(w http.ResponseWriter, r *http.Request) {
+func (a *app) apiPeers(w http.ResponseWriter, _ *http.Request) {
 	peers, up := a.cfg.peers()
-	a.render(w, "wireguard.html", map[string]any{"Peers": peers, "WGUp": up, "Flash": r.URL.Query().Get("flash")})
+	if peers == nil {
+		peers = []peer{}
+	}
+	reply(w, map[string]any{"up": up, "peers": peers})
 }
 
-func (a *app) addPeer(w http.ResponseWriter, r *http.Request) {
-	name := r.FormValue("name")
-	if !peerName.MatchString(name) {
-		http.Error(w, "name: letters, digits, - and _ (max 32)", http.StatusBadRequest)
-		return
-	}
-	if out, err := a.cfg.wgPeer(name); err != nil {
-		a.render(w, "output.html", map[string]any{"Title": "Adding " + name + " failed", "Output": out})
-		return
-	}
-	http.Redirect(w, r, "/wireguard/show?name="+url.QueryEscape(name), http.StatusSeeOther)
-}
-
-func (a *app) removePeer(w http.ResponseWriter, r *http.Request) {
-	name := r.FormValue("name")
-	if !peerName.MatchString(name) {
-		http.Error(w, "bad name", http.StatusBadRequest)
-		return
-	}
-	if out, err := a.cfg.wgPeer("--remove", name); err != nil {
-		a.render(w, "output.html", map[string]any{"Title": "Removing " + name + " failed", "Output": out})
-		return
-	}
-	http.Redirect(w, r, "/wireguard?flash="+url.QueryEscape(name+" removed"), http.StatusSeeOther)
-}
-
-func (a *app) showPeer(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("name")
-	if !peerName.MatchString(name) {
-		http.Error(w, "bad name", http.StatusBadRequest)
-		return
-	}
+// peerConfig is what the page shows for a device: its config file and a QR code of it.
+func (a *app) peerConfig(name string) (map[string]any, error) {
 	conf, err := a.cfg.clientConf(name)
 	if err != nil {
-		http.Error(w, "no client config for "+name, http.StatusNotFound)
-		return
+		return nil, errors.New("no client config for " + name)
 	}
-	qr, err := qrSVG(conf)
-	if err != nil {
-		qr = ""
-	}
-	a.render(w, "peer.html", map[string]any{"Name": name, "Conf": conf, "QR": qr})
+	qr, _ := qrSVG(conf)
+	return map[string]any{"name": name, "conf": conf, "qr": qr}, nil
 }
 
-func (a *app) downloadPeer(w http.ResponseWriter, r *http.Request) {
+func (a *app) apiPeerConfig(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	if !peerName.MatchString(name) {
-		http.Error(w, "bad name", http.StatusBadRequest)
+		fail(w, http.StatusBadRequest, errors.New("bad name"))
 		return
 	}
-	conf, err := a.cfg.clientConf(name)
+	c, err := a.peerConfig(name)
 	if err != nil {
-		http.Error(w, "not found", http.StatusNotFound)
+		fail(w, http.StatusNotFound, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.conf"`)
-	w.Write([]byte(conf))
+	reply(w, c)
 }
+
+func (a *app) apiAddPeer(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Name string }
+	if !decode(w, r, &in) {
+		return
+	}
+	if !peerName.MatchString(in.Name) {
+		fail(w, http.StatusBadRequest, errors.New("name: letters, digits, - and _ (max 32)"))
+		return
+	}
+	if out, err := a.cfg.wgPeer(in.Name); err != nil {
+		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+" "+err.Error())))
+		return
+	}
+	c, err := a.peerConfig(in.Name)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	reply(w, c)
+}
+
+func (a *app) apiRemovePeer(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Name string }
+	if !decode(w, r, &in) {
+		return
+	}
+	if !peerName.MatchString(in.Name) {
+		fail(w, http.StatusBadRequest, errors.New("bad name"))
+		return
+	}
+	if out, err := a.cfg.wgPeer("--remove", in.Name); err != nil {
+		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+" "+err.Error())))
+		return
+	}
+	reply(w, map[string]string{"removed": in.Name})
+}
+
+// ---------------------------------------------------------------- settings (.env)
 
 // secret values are never sent to the browser; an empty field keeps them
 func secretKey(k string) bool {
@@ -301,83 +279,92 @@ func secretKey(k string) bool {
 var readOnlyKeys = map[string]bool{"HOMELAB_DIR": true}
 
 type setting struct {
-	Key, Value      string
-	Secret, Set, RO bool
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+	Secret   bool   `json:"secret"`
+	Set      bool   `json:"set"`
+	ReadOnly bool   `json:"readonly"`
 }
 
-func (a *app) settings(w http.ResponseWriter, r *http.Request) {
+func (a *app) apiSettings(w http.ResponseWriter, _ *http.Request) {
 	vals, lines, err := readEnv(filepath.Join(a.cfg.homelab, ".env"))
 	if err != nil {
-		a.render(w, "output.html", map[string]any{"Title": "Cannot read .env", "Output": err.Error()})
+		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	var list []setting
+	list := []setting{}
 	for _, l := range lines {
 		if k, _, ok := envLine(l); ok {
-			s := setting{Key: k, Secret: secretKey(k), Set: vals[k] != "", RO: readOnlyKeys[k]}
+			s := setting{Key: k, Secret: secretKey(k), Set: vals[k] != "", ReadOnly: readOnlyKeys[k]}
 			if !s.Secret {
 				s.Value = vals[k]
 			}
 			list = append(list, s)
 		}
 	}
-	a.render(w, "settings.html", map[string]any{"Settings": list, "Flash": r.URL.Query().Get("flash")})
+	reply(w, list)
 }
 
-func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
+// apiSaveSettings: {"values": {"KEY": "value"}, "clear": ["SECRET_KEY"]}. Only keys that are
+// already in .env can be set; an empty secret keeps its value.
+func (a *app) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Values map[string]string
+		Clear  []string
+	}
+	if !decode(w, r, &in) {
+		return
+	}
 	path := filepath.Join(a.cfg.homelab, ".env")
 	vals, _, err := readEnv(path)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		fail(w, http.StatusInternalServerError, err)
 		return
 	}
 	updates := map[string]string{}
-	keys := make([]string, 0, len(vals))
-	for k := range vals {
+	keys := make([]string, 0, len(in.Values))
+	for k := range in.Values {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if readOnlyKeys[k] {
-			continue
+		if _, known := vals[k]; !known || readOnlyKeys[k] {
+			fail(w, http.StatusBadRequest, errors.New(k+" cannot be set here"))
+			return
 		}
-		v, present := r.PostForm["env_"+k]
-		if !present {
-			continue
-		}
-		nv := strings.TrimSpace(v[0])
+		nv := strings.TrimSpace(in.Values[k])
 		if k == "ADGUARD_ALLOWED_CLIENTS" { // setup sources .env with bash: no spaces
 			nv = strings.Join(strings.Fields(strings.ReplaceAll(nv, ",", " ")), ",")
 		}
-		if secretKey(k) {
-			if r.PostForm.Get("clear_"+k) != "" {
-				updates[k] = ""
-			} else if nv != "" {
-				updates[k] = nv
-			}
+		if secretKey(k) && nv == "" {
 			continue
 		}
 		if nv != vals[k] {
 			updates[k] = nv
 		}
 	}
+	for _, k := range in.Clear {
+		if _, known := vals[k]; known && secretKey(k) {
+			updates[k] = ""
+		}
+	}
 	if err := writeEnv(path, updates); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	http.Redirect(w, r, "/settings?flash="+url.QueryEscape("saved — press Apply to restart what changed"), http.StatusSeeOther)
+	changed := make([]string, 0, len(updates))
+	for k := range updates {
+		changed = append(changed, k)
+	}
+	sort.Strings(changed)
+	reply(w, map[string]any{"changed": changed, "count": len(changed)})
 }
 
-func (a *app) applySettings(w http.ResponseWriter, r *http.Request) {
+func (a *app) apiApply(w http.ResponseWriter, _ *http.Request) {
 	out, err := a.cfg.apply()
-	title := "Applied"
 	if err != nil {
-		title = "Apply failed"
-		out += "\n" + err.Error()
+		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+"\n"+err.Error())))
+		return
 	}
-	a.render(w, "output.html", map[string]any{"Title": title, "Output": out})
+	reply(w, map[string]string{"output": out})
 }

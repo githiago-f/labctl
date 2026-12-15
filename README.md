@@ -1,0 +1,44 @@
+# labctl
+
+The home lab's admin backend: the login for every lab site, and a JSON API for the lab's own
+tasks. Its pages are tabs of [control-pane](https://github.com/githiago-f/control-pane),
+described in [panel/](panel/) as a config layer, so changing them means editing JSON.
+
+- **login**: the password is a bcrypt hash in `$HOMELAB_DIR/admin.hash`, set with
+  `labctl passwd` (stdin), normally from the desktop via Proton Pass (`lab-rotate`). Changing
+  it logs every session out. On lab names the session cookie covers every
+  `*.<LAB_DOMAIN>` site; on `https://<LAB_IP>:<ADMIN_IP_PORT>` it is host-only.
+- **`/auth/check`**: Caddy's `forward_auth` target (AdGuard and any route with `"login": true`)
+  and control-pane's session check.
+- **devices**: WireGuard peers (`wg-peer`), with QR codes and config files.
+- **settings**: `~/homelab/.env`. Secret values never leave the box, and only keys already in
+  the file can be set. Apply re-creates what changed and re-checks AdGuard.
+- **tasks**: the ztask board, from every computer's store pushed to the box.
+- `LAB_IP` is kept equal to the box's LAN address (checked every minute).
+
+## API
+
+All of it needs a session; POSTs also need a lab `Origin`. control-pane calls it on loopback
+with the visitor's cookie and Origin (`"session": true` sources), so these checks still apply.
+
+| | |
+|---|---|
+| `GET /api/wireguard` | `{up, peers: [{name, address, publicKey, lastHandshake, transfer}]}` |
+| `GET /api/wireguard/config?name=` | `{name, conf, qr}` (qr is SVG) |
+| `POST /api/wireguard/add` `{name}` | the new device's `{name, conf, qr}` |
+| `POST /api/wireguard/remove` `{name}` | |
+| `GET /api/settings` | `[{key, value, secret, set, readonly}]` (secrets have no value) |
+| `POST /api/settings` `{values: {KEY: value}, clear: [KEY]}` | `{changed, count}` |
+| `POST /api/settings/apply` | `{output}` |
+| `GET /api/tasks` | `{tasks: [...], stores: [...]}`: open tasks first by status and priority |
+
+## Run
+
+    go test ./...
+    labctl serve     # LISTEN (127.0.0.1:8090), HOMELAB_DIR, WG_DIR, LAB_DOMAIN, ADGUARD_URL, ADMIN_IP_PORT
+    labctl passwd    # new password on stdin
+
+It is deployed by the home lab setup in
+[dev-environment-setup](https://github.com/githiago-f/dev-environment-setup)
+(`setup.sh --profile server`). That setup builds it with Docker (host network, NET_ADMIN for
+`wg syncconf`) and mounts `panel/` into control-pane.

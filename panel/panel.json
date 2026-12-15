@@ -1,0 +1,36 @@
+{
+  "title": "lab",
+  "redirects": {"/tasks": "/#tasks", "/wireguard": "/#devices", "/settings": "/#settings"},
+
+  "sources": {
+    "wireguard":        {"type": "http", "url": "${LABCTL_URL}/api/wireguard", "session": true, "every": "10s"},
+    "wireguard-config": {"type": "http", "url": "${LABCTL_URL}/api/wireguard/config", "query": {"name": "{name}"}, "session": true, "every": "1h",
+                         "params": {"name": {"pattern": "^[A-Za-z0-9_-]{1,32}$"}}},
+    "settings":         {"type": "http", "url": "${LABCTL_URL}/api/settings", "session": true, "every": "1m"},
+    "tasks":            {"type": "http", "url": "${LABCTL_URL}/api/tasks", "session": true, "every": "30s"}
+  },
+
+  "actions": {
+    "wireguard-add": {"type": "http", "url": "${LABCTL_URL}/api/wireguard/add", "session": true, "body": {"name": "{name}"},
+      "params": {"name": {"pattern": "^[A-Za-z0-9_-]{1,32}$", "label": "device name (letters, digits, - and _)"}},
+      "label": "add a device", "done": "{name} added", "refresh": ["wireguard"],
+      "show": [
+        {"type": "image", "value": "qr", "alt": "WireGuard QR code"},
+        {"type": "group", "children": [
+          {"type": "text", "dim": true, "text": "WireGuard app → Add tunnel → Scan from QR code, or import the file."},
+          {"type": "pre", "value": "{conf}"},
+          {"type": "download", "label": "download {name}.conf", "value": "conf", "filename": "{name}.conf"}]}
+      ]},
+    "wireguard-remove": {"type": "http", "url": "${LABCTL_URL}/api/wireguard/remove", "session": true, "body": {"name": "{name}"},
+      "params": {"name": {"pattern": "^[A-Za-z0-9_-]{1,32}$"}},
+      "label": "remove {name}", "confirm": "{name} can no longer connect to the lab.", "danger": true, "done": "{name} removed", "refresh": ["wireguard"]},
+    "settings-save": {"type": "http", "url": "${LABCTL_URL}/api/settings", "session": true, "body": {"values": "{values}", "clear": "{clear}"},
+      "params": {
+        "values": {"type": "map", "keyPattern": "^[A-Z][A-Z0-9_]*$", "pattern": "^[^\\r\\n]*$"},
+        "clear":  {"type": "list", "pattern": "^[A-Z][A-Z0-9_]*$"}},
+      "label": "save settings", "done": "{count} setting(s) saved: press apply to restart what changed", "refresh": ["settings"]},
+    "settings-apply": {"type": "http", "url": "${LABCTL_URL}/api/settings/apply", "session": true, "body": {}, "timeout": "5m",
+      "label": "apply settings", "confirm": "Re-creates the containers whose settings changed and re-checks AdGuard. This page may reconnect.",
+      "done": "applied", "show": [{"type": "pre", "value": "{output}"}]}
+  }
+}

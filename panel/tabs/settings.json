@@ -1,0 +1,17 @@
+{
+  "title": "settings",
+  "order": 90,
+  "layout": {"columns": "minmax(0, 2fr) minmax(260px, 1fr)"},
+  "widgets": [
+    {"type": "box", "title": "settings · ~/homelab/.env", "source": "settings",
+     "children": [
+       {"type": "form", "rows": ".", "fields": {"name": "{key}", "value": "value", "secret": "secret", "set": "set", "readonly": "readonly"},
+        "submit": {"action": "settings-save", "values": "values", "clear": "clear", "label": "save"}}
+     ]},
+    {"type": "box", "title": "apply",
+     "children": [
+       {"type": "text", "dim": true, "text": "Re-creates the containers whose settings changed (Proton VPN starts when its key is set) and re-checks AdGuard."},
+       {"type": "buttons", "items": [{"label": "apply now", "primary": true, "action": "settings-apply"}]}
+     ]}
+  ]
+}

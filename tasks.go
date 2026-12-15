@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 type ztaskTask struct {
@@ -27,10 +26,11 @@ type ztaskTask struct {
 	Updated     string   `json:"updated"`
 	Project     string   `json:"project"`
 
-	Store     string
-	Decisions []string // "[HH:MM:SS YYYY-MM-DD] Decisão: ...", oldest first
-	LastNote  string
-	Plan      string
+	Store     string   `json:"store"`
+	Decisions []string `json:"decisions"` // "[HH:MM:SS YYYY-MM-DD] Decisão: ...", oldest first
+	LastNote  string   `json:"lastNote"`
+	Plan      string   `json:"plan"`
+	IsClosed  bool     `json:"closed"`
 }
 
 type ztaskEvent struct {
@@ -41,22 +41,6 @@ type ztaskEvent struct {
 }
 
 func (t ztaskTask) Closed() bool { return t.Status == "done" || t.Status == "cancelled" }
-
-// When is the date shown on the note: when it was last touched.
-func (t ztaskTask) When() string {
-	if ts, err := time.Parse(time.RFC3339, t.Updated); err == nil {
-		return ts.Local().Format("2006-01-02 15:04")
-	}
-	return t.Updated
-}
-
-func (t ztaskTask) Short() string {
-	d := strings.TrimSpace(t.Description)
-	if r := []rune(d); len(r) > 280 {
-		return string(r[:279]) + "…"
-	}
-	return d
-}
 
 // isDecision mirrors ztask: a note starting with "Decisão:"/"Decision:", after an optional
 // "[...]" stamp.
@@ -180,29 +164,27 @@ func rank(m map[string]int, k string) int {
 	return len(m)
 }
 
-func (a *app) tasks(w http.ResponseWriter, r *http.Request) {
+// apiTasks: every task of every store (control-pane shows them as sticky notes): open ones
+// by status, priority, then last change; finished ones most recent first.
+func (a *app) apiTasks(w http.ResponseWriter, r *http.Request) {
 	all, err := a.cfg.ztaskTasks()
-	done := r.URL.Query().Get("view") == "done"
-	store := r.URL.Query().Get("store")
-	var shown []ztaskTask
-	open, closed := 0, 0
-	for _, t := range all {
-		if store != "" && t.Store != store {
-			continue
-		}
-		if t.Closed() {
-			closed++
-		} else {
-			open++
-		}
-		if t.Closed() == done {
-			shown = append(shown, t)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	for i := range all {
+		all[i].IsClosed = all[i].Closed()
+		if all[i].Decisions == nil {
+			all[i].Decisions = []string{}
 		}
 	}
-	sort.SliceStable(shown, func(i, j int) bool {
-		x, y := shown[i], shown[j]
-		if done {
-			return x.Updated > y.Updated // most recently finished first
+	sort.SliceStable(all, func(i, j int) bool {
+		x, y := all[i], all[j]
+		if x.IsClosed != y.IsClosed {
+			return !x.IsClosed
+		}
+		if x.IsClosed {
+			return x.Updated > y.Updated
 		}
 		if a, b := rank(statusRank, x.Status), rank(statusRank, y.Status); a != b {
 			return a < b
@@ -212,9 +194,12 @@ func (a *app) tasks(w http.ResponseWriter, r *http.Request) {
 		}
 		return x.Updated > y.Updated
 	})
-	data := map[string]any{"Tasks": shown, "Done": done, "Open": open, "Closed": closed, "Stores": a.cfg.ztaskStores(), "Store": store}
-	if err != nil {
-		data["Error"] = err.Error()
+	stores := a.cfg.ztaskStores()
+	if all == nil {
+		all = []ztaskTask{}
 	}
-	a.render(w, "tasks.html", data)
+	if stores == nil {
+		stores = []string{}
+	}
+	reply(w, map[string]any{"tasks": all, "stores": stores})
 }
