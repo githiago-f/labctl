@@ -4,6 +4,8 @@
   "sources": {
     "tv":         {"type": "http", "url": "${LABCTL_URL}/api/tv", "session": true, "every": "1m"},
     "tv-catalog": {"type": "http", "url": "${LABCTL_URL}/api/tv/catalog", "session": true, "every": "10m"},
+    "tv-offer":   {"type": "http", "url": "${LABCTL_URL}/api/tv/catalog", "query": {"lang": "{lang}", "group": "{group}"}, "session": true, "every": "10m",
+                   "params": {"lang": {"pattern": "^[a-z]{3}$"}, "group": {"pattern": "^[^\\r\\n]{1,60}$"}}},
     "tv-guide":   {"type": "http", "url": "${LABCTL_URL}/api/tv/guide", "query": {"id": "{id}"}, "session": true, "every": "5m",
                    "params": {"id": {"pattern": "^[A-Za-z0-9._@+-]{1,80}$"}}}
   },
@@ -12,21 +14,23 @@
       "label": "atualizar canais", "confirm": "Testa todos os canais (leva até uns minutos). Os que pararam ganham um endereço novo do catálogo, se houver, ou saem das TVs até voltarem.",
       "done": "{ok} de {total} canais no ar", "refresh": ["tv"], "show": [{"type": "pre", "value": "{notes|join:\n}"}]},
     "tv-import": {"type": "http", "url": "${LABCTL_URL}/api/tv/import", "session": true, "body": {}, "timeout": "10m",
-      "label": "buscar no catálogo", "confirm": "Baixa o catálogo público (iptv-org) e testa os canais que vêm dos hosts permitidos. Nada entra na lista sem você adicionar. Pode levar alguns minutos.",
-      "done": "{found} canais novos encontrados", "refresh": ["tv-catalog"]},
+      "label": "buscar no catálogo", "confirm": "Baixa o catálogo público (iptv-org) e traz o que você ainda não tem. Os canais em português que tocam entram direto na lista; os em inglês e espanhol ficam aqui, para escolher. Pode levar alguns minutos.",
+      "done": "{added} canais adicionados, {offered} para escolher {note}", "refresh": ["tv", "tv-catalog", "tv-offer"]},
     "tv-guide-update": {"type": "http", "url": "${LABCTL_URL}/api/tv/guide", "session": true, "body": {}, "timeout": "10m",
       "label": "atualizar programação", "done": "programação de {channels} canais atualizada {note}", "refresh": ["tv", "tv-guide"]},
     "tv-add": {"type": "http", "url": "${LABCTL_URL}/api/tv/add", "session": true, "body": {"id": "{id}"}, "timeout": "5m",
       "params": {"id": {"pattern": "^[A-Za-z0-9._@+-]{1,80}$"}},
-      "label": "adicionar", "done": "{name} adicionado {note}", "refresh": ["tv", "tv-catalog"]},
-    "tv-remove": {"type": "http", "url": "${LABCTL_URL}/api/tv/remove", "session": true, "body": {"id": "{id}"}, "timeout": "5m",
-      "params": {"id": {"pattern": "^[A-Za-z0-9._@+-]{1,80}$"}},
-      "label": "remover canal", "confirm": "O canal sai do Jellyfin e das TVs. Para trazer de volta, busque no catálogo.", "danger": true,
-      "done": "{name} removido {note}", "refresh": ["tv"]}
+      "label": "adicionar", "done": "{name} adicionado {note}", "refresh": ["tv", "tv-catalog", "tv-offer"]},
+    "tv-block": {"type": "http", "url": "${LABCTL_URL}/api/tv/block", "session": true, "body": {"kind": "{kind}", "value": "{value}"}, "timeout": "5m",
+      "params": {"kind": {"enum": ["canal", "grupo", "host"]}, "value": {"pattern": "^[^\\r\\n]{1,120}$", "label": "domínio"}},
+      "label": "bloquear {kind}", "done": "{value} bloqueado {note}", "refresh": ["tv", "tv-catalog", "tv-offer"]},
+    "tv-unblock": {"type": "http", "url": "${LABCTL_URL}/api/tv/unblock", "session": true, "body": {"kind": "{kind}", "value": "{value}"}, "timeout": "5m",
+      "params": {"kind": {"enum": ["canal", "grupo", "host"]}, "value": {"pattern": "^[^\\r\\n]{1,120}$", "label": "domínio"}},
+      "label": "desbloquear", "done": "{value} desbloqueado {note}", "refresh": ["tv", "tv-catalog", "tv-offer"]}
   },
-  "layout": {"columns": "minmax(0, 1fr)"},
+  "layout": {"columns": "repeat(2, minmax(0, 1fr))", "areas": ["now now", "groups blocked", "import import"]},
   "widgets": [
-    {"type": "box", "title": "agora na tv", "color": "green", "source": "tv",
+    {"type": "box", "title": "agora na tv", "area": "now", "color": "green", "source": "tv",
      "note": "{ok} de {channels|len} no ar",
      "children": [
        {"type": "buttons", "items": [
@@ -50,23 +54,47 @@
                {"label": "começa", "value": "{start|datetime}", "sort": "start", "asc": true, "class": [["true", "dim"]]},
                {"label": "programa", "value": "{title}", "class": [["true", "strong"]]},
                {"label": "sobre", "value": "{sub|or:@desc|clip:120}", "narrow": false, "grow": true, "class": [["true", "dim"]]}]}]}},
-          {"label": "remover", "danger": true, "action": "tv-remove", "params": {"id": "{id}"}}
+          {"label": "bloquear", "danger": true, "action": "tv-block", "params": {"kind": "canal", "value": "{id}"}}
         ]}
      ]},
-    {"type": "box", "title": "importar canais", "color": "mauve", "source": "tv-catalog",
-     "note": "{.|len} disponíveis",
+    {"type": "box", "title": "grupos", "area": "groups", "color": "teal", "source": "tv",
+     "children": [
+       {"type": "table", "class": "spaced", "rows": "groups", "key": "{name}", "sort": "name", "desc": false, "empty": "nenhum",
+        "columns": [
+          {"label": "grupo", "value": "{name}", "sort": "name", "asc": true, "grow": true, "class": [["true", "strong"]]},
+          {"label": "canais", "value": "{count}", "sort": "count", "align": "right"}],
+        "buttons": [{"label": "bloquear grupo", "danger": true, "action": "tv-block", "params": {"kind": "grupo", "value": "{name}"},
+                     "confirm": "Os {count} canais de {name} saem das TVs, e os próximos desse grupo não entram. Dá para desfazer em bloqueados."}]}
+     ]},
+    {"type": "box", "title": "bloqueados por você", "area": "blocked", "color": "red", "source": "tv",
+     "note": "{blocked|len}",
+     "children": [
+       {"type": "buttons", "items": [{"label": "bloquear um domínio…", "action": "tv-block", "params": {"kind": "host"}}]},
+       {"type": "table", "class": "spaced", "rows": "blocked", "key": "{kind}/{value}", "sort": "name", "desc": false, "filter": true, "empty": "nada bloqueado",
+        "columns": [
+          {"label": "o quê", "value": "{name}", "sort": "name", "asc": true, "grow": true, "class": [["true", "strong"]]},
+          {"label": "tipo", "value": "{kind}", "sort": "kind", "asc": true, "class": [["true", "dim"]]}],
+        "buttons": [{"label": "desbloquear", "action": "tv-unblock", "params": {"kind": "{kind}", "value": "{value}"}}]}
+     ]},
+    {"type": "box", "title": "importar canais", "area": "import", "color": "mauve", "source": "tv-catalog",
+     "note": "{total|or:0} para escolher",
      "children": [
        {"type": "buttons", "items": [{"label": "buscar no catálogo", "action": "tv-import"}]},
-       {"type": "text", "dim": true, "text": "Só canais que tocam e vêm, por HTTPS, dos hosts permitidos em iptv/regras.json."},
-       {"type": "table", "class": "spaced", "rows": ".", "key": "{id}", "sort": "name", "desc": false, "filter": true, "empty": "nada por aqui: busque no catálogo",
+       {"type": "text", "dim": true, "text": "Cada canal é testado quando você adiciona. Ficam de fora as retransmissões piratas de TV paga listadas em iptv/regras.json, endereços sem HTTPS e o que você bloqueou."},
+       {"type": "table", "class": "spaced", "rows": "groups", "key": "{lang}/{group}", "sort": "group", "desc": false, "empty": "nada por aqui: busque no catálogo",
         "columns": [
-          {"label": "canal", "value": "{name}", "sort": "name", "asc": true, "class": [["true", "strong"]]},
-          {"label": "país", "value": "{country}", "sort": "country", "asc": true},
-          {"label": "grupo", "value": "{group}", "sort": "group", "asc": true, "narrow": false},
-          {"label": "qualidade", "value": "{quality|or:—}", "class": [["true", "dim"]]},
-          {"label": "endereço", "value": "{url|clip:70}", "narrow": false, "grow": true, "class": [["true", "dim"]]}
-        ],
-        "buttons": [{"label": "adicionar", "action": "tv-add", "params": {"id": "{id}"}}]}
+          {"label": "grupo", "value": "{group}", "sort": "group", "asc": true, "grow": true, "class": [["true", "strong"]]},
+          {"label": "idioma", "value": "{lang|map:eng=inglês;spa=espanhol;por=português}", "sort": "lang", "asc": true},
+          {"label": "canais", "value": "{count}", "sort": "count", "align": "right"}],
+        "buttons": [{"label": "ver canais", "open": {"title": "{group} · {lang|map:eng=inglês;spa=espanhol;por=português}", "widgets": [
+          {"type": "table", "class": "spaced", "source": "tv-offer", "params": {"lang": "{lang}", "group": "{group}"}, "rows": ".", "key": "{id}", "sort": "name", "desc": false, "filter": true, "empty": "nenhum",
+           "columns": [
+             {"label": "canal", "value": "{name}", "sort": "name", "asc": true, "grow": true, "class": [["true", "strong"]]},
+             {"label": "país", "value": "{country}", "sort": "country", "asc": true},
+             {"label": "qualidade", "value": "{quality|or:—}", "narrow": false, "class": [["true", "dim"]]},
+             {"label": "endereço", "value": "{url|clip:50}", "narrow": false, "class": [["true", "dim"]]}],
+           "buttons": [{"label": "adicionar", "action": "tv-add", "params": {"id": "{id}"}},
+                       {"label": "bloquear", "danger": true, "action": "tv-block", "params": {"kind": "canal", "value": "{id}"}}]}]}}]}
      ]}
   ]
 }

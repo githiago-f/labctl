@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,15 +29,19 @@ type tvLab struct {
 func newTVLab(t *testing.T) *tvLab {
 	l := &tvLab{dead: map[string]bool{}, feedsDown: map[string]bool{}}
 	start := time.Now().Add(-30 * time.Minute)
-	l.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	l.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.Trim(r.URL.Path, "/")
 		name, file, _ := strings.Cut(p, "/")
 		switch {
 		case p == "streams.json":
 			fmt.Fprint(w, strings.ReplaceAll(l.streams, "SRV", l.srv.URL))
+		case p == "feeds.json":
+			fmt.Fprint(w, `[{"channel":"N.us","id":"East","languages":["eng"]},{"channel":"N.us","id":"Same","languages":["eng"]},
+				{"channel":"N.us","id":"Gone","languages":["eng"]},{"channel":"N.us","id":"UA","languages":["eng"]},
+				{"channel":"N.us","id":"Turkish","languages":["tur"]},{"channel":"P.us","id":"SD","languages":["por"]}]`)
 		case p == "channels.json":
 			fmt.Fprint(w, `[{"id":"A.br","name":"Canal A","country":"BR","categories":[]},
-				{"id":"N.us","name":"News\nN","country":"US","categories":["news"]},
+				{"id":"N.us","name":"News\nN","country":"US","categories":["news"]},{"id":"P.us","name":"Pluto Filmes","country":"US","categories":["comedy","movies"]},
 				{"id":"X.us","name":"X","country":"US","is_nsfw":true},{"id":"C.us","name":"C","closed":"2020-01-01"}]`)
 		case name == "guide":
 			if l.feedsDown[file] {
@@ -62,13 +68,22 @@ func newTVLab(t *testing.T) *tvLab {
 			http.NotFound(w, r)
 		}
 	}))
+	l.srv.StartTLS()
+	l.srv.URL = strings.Replace(l.srv.URL, "127.0.0.1", "streams.example.com", 1) // the test certificate's name
 	t.Cleanup(l.srv.Close)
 	l.iptv = newIPTV(config{homelab: t.TempDir()})
-	l.web, l.play = l.srv.Client(), l.srv.Client()
+	cl := l.srv.Client()
+	cl.Transport.(*http.Transport).DialContext = func(ctx context.Context, n, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, n, l.srv.Listener.Addr().String())
+	}
+	cl.Transport.(*http.Transport).TLSClientConfig.ServerName = "example.com"
+	l.web, l.play = cl, cl
 	l.refresh = func() (string, error) { return "", nil }
 	os.Mkdir(l.dir, 0o755)
-	l.put(t, "regras.json", `{"hosts":["127.0.0.1"],"catalog":{"streams":"SRV/streams.json","channels":"SRV/channels.json"},
-		"guide":{"url":"SRV/guide/{feed}","channels":{"A.br":["F1","a"],"B.br":["F2","a"]}}}`)
+	l.put(t, "regras.json", `{"languages":{"add":["por"],"offer":["eng"]},"block":{"hosts":["restream.example"]},
+		"catalog":{"streams":"SRV/streams.json","channels":"SRV/channels.json","feeds":"SRV/feeds.json"},
+		"guide":{"url":"SRV/guide/{feed}","channels":{"A.br":["F1","a"],"B.br":["F2","a"]},
+		"services":[{"stream":"/plu-([a-z]+)/","url":"SRV/guide/P"}]}}`)
 	l.put(t, "oficiais.m3u", "#EXTM3U\n# comment\n"+
 		"#EXTINF:-1 tvg-id=\"A.br\" tvg-chno=\"1\" group-title=\"Brasil\",Canal A\nSRV/a/master.m3u8\n"+
 		"#EXTINF:-1 tvg-id=\"B.br\" tvg-chno=\"2\" group-title=\"Brasil\",Canal B, o segundo\nSRV/b/master.m3u8\n"+
@@ -85,22 +100,32 @@ func (l *tvLab) put(t *testing.T, name, s string) {
 
 func (l *tvLab) read(name string) string { b, _ := os.ReadFile(l.path(name)); return string(b) }
 
-func TestTVAllowedHosts(t *testing.T) {
-	r := tvRules{Hosts: []string{"ebc.com.br", "dw.akamaized.net"}}
-	for u, want := range map[string]bool{
-		"https://tvbrasil-stream.ebc.com.br/index.m3u8": true,
-		"https://ebc.com.br/x":                          true,
-		"https://DW.akamaized.net/x":                    true,
-		"http://ebc.com.br/x":                           false,
-		"https://evilebc.com.br/x":                      false,
-		"https://ebc.com.br.evil.example/x":             false,
-		"https://other.akamaized.net/x":                 false,
-		"https://ebc.com.br@evil.example/x":             false,
-		"https://ebc.com.br/x\nhttp://evil":             false,
-		"https://170.83.49.66/x":                        false,
+func TestTVRefused(t *testing.T) {
+	tv := newTVLab(t)
+	tv.put(t, "regras.json", `{"block":{"hosts":["pirate.com.br","cfd"],"channels":["^(HBO|ESPN)"],"except":["pluto.example"]}}`)
+	r, err := tv.rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id, url string
+		ok      bool
+	}{
+		{"TVBrasil.br", "https://tvbrasil-stream.ebc.com.br/index.m3u8", true},
+		{"TV.br", "https://notpirate.com.br/x", true},
+		{"TV.br", "https://streaming.PIRATE.com.br/x", false},
+		{"TV.br", "https://a1.cfd/x", false},
+		{"TV.br", "http://ebc.com.br/x", false},
+		{"TV.br", "https://170.83.49.66/x", false},
+		{"TV.br", "https://[2001:db8::1]/x", false},
+		{"TV.br", "https://localhost/x", false},
+		{"TV.br", "https://u@ebc.com.br/x", false},
+		{"TV.br", "https://ebc.com.br/x\nhttp://evil", false},
+		{"HBO2.us", "https://cdn.example/x", false},
+		{"ESPN.br", "https://pluto.example/x", true},
 	} {
-		if r.allowed(u) != want {
-			t.Errorf("allowed(%q) = %v", u, !want)
+		if why := r.refused(c.id, c.url); (why == "") != c.ok {
+			t.Errorf("refused(%s, %q) = %q", c.id, c.url, why)
 		}
 	}
 }
@@ -113,7 +138,7 @@ func TestTVStaysOffTheLAN(t *testing.T) {
 		}
 	}
 	tv := newTVLab(t)
-	if err := newIPTV(config{}).probe(tv.srv.URL + "/a/master.m3u8"); err == nil || !strings.Contains(err.Error(), "public address") {
+	if err := newIPTV(config{}).probe("https://" + tv.srv.Listener.Addr().String() + "/a/master.m3u8"); err == nil || !strings.Contains(err.Error(), "public address") {
 		t.Fatalf("a stream on this box was followed: %v", err)
 	}
 }
@@ -129,11 +154,11 @@ func TestTVCheck(t *testing.T) {
 	if m := tv.read("canais.m3u"); strings.Contains(m, "Canal B") || !strings.Contains(m, `tvg-id="A.br" tvg-chno="1" group-title="Brasil",Canal A`) {
 		t.Fatalf("playlist:\n%s", m)
 	}
-	// the catalogue learned a new address of it; the one on a foreign host is not taken
+	// the catalogue learned a new address of it; the one on a blocked host is not taken
 	tv.streams = `[{"channel":"B.br","url":"https://restream.example/b/master.m3u8","quality":"1080p"},
 		{"channel":"A.br","feed":"SD","url":"SRV/a2/master.m3u8"}]`
 	if res, _ = tv.check(); res.OK != 2 {
-		t.Fatalf("a foreign host was accepted: %+v", res)
+		t.Fatalf("a blocked host was accepted: %+v", res)
 	}
 	tv.dead["a"] = true
 	tv.dead["b"] = false
@@ -148,7 +173,7 @@ func TestTVCheck(t *testing.T) {
 	}
 }
 
-func TestTVImport(t *testing.T) {
+func TestTVImportAndBlock(t *testing.T) {
 	tv := newTVLab(t)
 	tv.streams = `[{"channel":"A.br","url":"SRV/a9/master.m3u8"},
 		{"channel":"N.us","feed":"East","url":"SRV/n720/master.m3u8","quality":"720p"},
@@ -156,30 +181,53 @@ func TestTVImport(t *testing.T) {
 		{"channel":"N.us","feed":"UA","url":"SRV/ua/master.m3u8","user_agent":"x"},
 		{"channel":"N.us","feed":"Same","url":"SRV/d/master.m3u8"},
 		{"channel":"N.us","feed":"Gone","url":"SRV/gone/master.m3u8"},
+		{"channel":"N.us","feed":"Turkish","url":"SRV/tr/master.m3u8"},
+		{"channel":"P.us","feed":"SD","url":"SRV/plu-a/master.m3u8"},
 		{"channel":"X.us","url":"SRV/x/master.m3u8"},{"channel":"C.us","url":"SRV/c/master.m3u8"},
 		{"channel":null,"url":"SRV/z/master.m3u8"}]`
 	tv.dead["n1080"], tv.dead["gone"] = true, true
-	n, err := tv.importCatalog()
+	added, offered, err := tv.importCatalog()
 	list, _ := tv.catalog()
-	if err != nil || n != 1 || list[0].ID != "N.us@East" || list[0].Quality != "720p" || list[0].Group != "Notícias" {
-		t.Fatalf("%d %v %+v", n, err, list)
+	if err != nil || added != 1 || offered != 2 || list[0].ID != "N.us@East" || list[0].Quality != "1080p" || len(list[0].Alt) != 1 || list[0].Lang != "eng" || list[0].Group != "Notícias" {
+		t.Fatalf("%d %d %v %+v", added, offered, err, list)
+	}
+	if m := tv.read("canais.m3u"); !strings.Contains(m, `tvg-id="P.us" tvg-chno="100" group-title="Filmes",Pluto Filmes`) {
+		t.Fatalf("playlist:\n%s", m)
+	}
+	// the stream's own address names its channel in the service's guide
+	if n, err := tv.updateGuide(); err != nil || n != 3 || !strings.Contains(tv.read("guia.xml"), "<title>P 0") {
+		t.Fatalf("guide: %d %v", n, err)
 	}
 	if _, err := tv.add("A.br"); err == nil {
 		t.Fatal("added a channel the import did not offer")
 	}
-	c, err := tv.add("N.us@East")
-	if err != nil || c.Number != 4 {
+	if _, err := tv.add("N.us@Gone"); err == nil {
+		t.Fatal("added a channel that does not play")
+	}
+	if c, err := tv.add("N.us@East"); err != nil || c.Number != 101 {
 		t.Fatalf("%+v %v", c, err)
 	}
-	m := tv.read("canais.m3u")
-	if !strings.Contains(m, "News N East\n"+tv.srv.URL+"/n720/") || strings.Count(m, "#EXTINF") != 4 {
+	if m := tv.read("canais.m3u"); !strings.Contains(m, "News N East\n"+tv.srv.URL+"/n720/") || strings.Count(m, "#EXTINF") != 5 {
 		t.Fatalf("playlist:\n%s", m)
 	}
-	if list, _ = tv.catalog(); len(list) != 0 {
-		t.Fatal("an added channel stays on offer")
+
+	for _, b := range []struct{ kind, value, gone string }{
+		{"canal", "N.us@East", "News"}, {"grupo", "Filmes", "Pluto"}, {"host", "Example.com", "Canal A"}} {
+		if err := tv.block(b.kind, b.value, true); err != nil || strings.Contains(tv.read("canais.m3u"), b.gone) {
+			t.Fatalf("%s still there after blocking %s %s (%v)", b.gone, b.kind, b.value, err)
+		}
+		if _, _, err := tv.importCatalog(); err != nil || strings.Contains(tv.read("canais.m3u"), b.gone) {
+			t.Fatalf("the import brought %s back (%v)", b.gone, err)
+		}
+		if _, err := tv.check(); err != nil || strings.Contains(tv.read("canais.m3u"), b.gone) {
+			t.Fatalf("the check brought %s back (%v)", b.gone, err)
+		}
+		if err := tv.block(b.kind, b.value, false); err != nil || !strings.Contains(tv.read("canais.m3u"), b.gone) {
+			t.Fatalf("unblocking %s %s did not bring %s back (%v)", b.kind, b.value, b.gone, err)
+		}
 	}
-	if _, err := tv.remove("N.us@East"); err != nil || strings.Contains(tv.read("canais.m3u"), "News") {
-		t.Fatalf("remove: %v", err)
+	if tv.block("outro", "x", true) == nil || tv.block("canal", " ", true) == nil {
+		t.Fatal("bad block accepted")
 	}
 }
 
@@ -234,7 +282,7 @@ func TestTVAPI(t *testing.T) {
 	if code, _ := call("GET", "/api/tv", "", "anonymous"); code != 401 {
 		t.Fatalf("without login: %d", code)
 	}
-	if code, _ := call("POST", "/api/tv/remove", `{"id":"D.br"}`, "https://evil.example"); code != 403 {
+	if code, _ := call("POST", "/api/tv/block", `{"kind":"canal","value":"D.br"}`, "https://evil.example"); code != 403 {
 		t.Fatalf("cross-site: %d", code)
 	}
 	if code, b := call("POST", "/api/tv/guide", `{}`, lab); code != 200 || !strings.Contains(b, `"channels":2`) {
@@ -247,8 +295,18 @@ func TestTVAPI(t *testing.T) {
 		t.Fatalf("%d %s", code, b)
 	}
 	tv.refresh = func() (string, error) { return "boom", errors.New("exit 1") }
-	if code, b := call("POST", "/api/tv/remove", `{"id":"D.br"}`, lab); code != 200 || !strings.Contains(b, "Jellyfin não foi avisado") {
+	if code, b := call("POST", "/api/tv/block", `{"kind":"canal","value":"D.br"}`, lab); code != 200 || !strings.Contains(b, "Jellyfin não foi avisado") {
 		t.Fatalf("%d %s", code, b)
+	}
+	if _, b := call("GET", "/api/tv", "", ""); !strings.Contains(b, `"blocked":[{"kind":"canal","value":"D.br","name":"Canal D"}]`) || !strings.Contains(b, `"groups":[{"name":"Brasil","count":2}]`) {
+		t.Fatal(b)
+	}
+	tv.put(t, "catalogo.json", `[{"id":"E.us","group":"Filmes","lang":"eng","url":"SRV/e"},{"id":"S.es","group":"Filmes","lang":"spa","url":"SRV/s"}]`)
+	if _, b := call("GET", "/api/tv/catalog", "", ""); !strings.Contains(b, `"total":2`) || strings.Count(b, `"count":1`) != 2 {
+		t.Fatal(b)
+	}
+	if _, b := call("GET", "/api/tv/catalog?lang=spa&group=Filmes", "", ""); !strings.Contains(b, "S.es") || strings.Contains(b, "E.us") {
+		t.Fatal(b)
 	}
 	tv.busy.Lock()
 	if code, _ := call("POST", "/api/tv/check", `{}`, lab); code != 409 {

@@ -6,6 +6,7 @@
 // box's LAN address (checked every minute), so a new DHCP lease after a reboot fixes itself.
 //
 //	labctl serve     run the web UI (default)
+//	labctl tv-import bring the catalogue's channels, as the tv tab's button does
 //	labctl passwd    read a new password from stdin and store its hash
 package main
 
@@ -69,13 +70,20 @@ func main() {
 	switch cmd {
 	case "serve":
 		serve(cfg)
+	case "tv-import":
+		out, err := newIPTV(cfg).importAll()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "labctl tv-import:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%d channels added, %d offered %s\n", out["added"], out["offered"], out["note"])
 	case "passwd":
 		if err := passwd(cfg); err != nil {
 			fmt.Fprintln(os.Stderr, "labctl passwd:", err)
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd]")
+		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd|tv-import]")
 		os.Exit(2)
 	}
 }

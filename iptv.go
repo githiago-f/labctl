@@ -2,16 +2,18 @@ package main
 
 // Free-to-air TV for the lab's Jellyfin, in $HOMELAB_DIR/iptv (mounted read-only there):
 //
-//	regras.json     from the setup repo: the hosts channels may come from, the public
-//	                catalogue, and which guide channel belongs to which TV channel
+//	regras.json     from the setup repo: what is never accepted (restreams of pay TV), the
+//	                languages to bring, the public catalogue, and where each guide is
+//	bloqueados.json what you blocked on the page: channels, groups, hosts
 //	oficiais.m3u    from the setup repo: the list to start with
-//	canais.json     the list as it is now, kept by this page
+//	canais.json     the list as it is now, kept by this page (blocked ones stay in it, unseen)
 //	catalogo.json   what the last catalogue import found that is not in the list
 //	canais.m3u      made from canais.json: only the channels that play; Jellyfin's tuner
 //	guia.xml        the TV guide (XMLTV) of those channels
 //
 // The catalogue (iptv-org) is made by volunteers and mixes broadcasters' own streams with
-// restreams of pay TV, so only HTTPS addresses on an allowed host are ever taken from it.
+// restreams of pay TV. Everything in it is taken except what the blocklists name, plain HTTP
+// and bare IP addresses. A blocklist only knows the pirates somebody has listed.
 
 import (
 	"bufio"
@@ -32,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,15 +44,39 @@ import (
 )
 
 type tvRules struct {
-	Hosts   []string `json:"hosts"` // "ebc.com.br" also allows its subdomains
+	Languages struct {
+		Add   []string `json:"add"`   // channels in these go straight into the list
+		Offer []string `json:"offer"` // these are shown, to add one by one
+	} `json:"languages"`
+	Block struct {
+		Hosts    []string `json:"hosts"`    // "x.com" also blocks its subdomains, "cfd" the whole ending
+		Channels []string `json:"channels"` // patterns of channel ids: pay TV brands
+		Except   []string `json:"except"`   // hosts of the brands' own free channels (Pluto TV)
+	} `json:"block"`
 	Catalog struct {
 		Streams  string `json:"streams"`
 		Channels string `json:"channels"`
+		Feeds    string `json:"feeds"`
 	} `json:"catalog"`
 	Guide struct {
 		URL      string               `json:"url"`      // {feed} is replaced
 		Channels map[string][2]string `json:"channels"` // our id: [feed, the feed's channel id]
+		// services whose stream address has the guide's channel id in it (Pluto TV)
+		Services []struct {
+			Stream string `json:"stream"` // pattern with the id as its group
+			URL    string `json:"url"`
+		} `json:"services"`
 	} `json:"guide"`
+
+	brands []*regexp.Regexp
+	mine   tvBlocks
+}
+
+// tvBlocks is what was blocked on the page.
+type tvBlocks struct {
+	Channels []string `json:"channels"`
+	Groups   []string `json:"groups"`
+	Hosts    []string `json:"hosts"`
 }
 
 type tvChannel struct {
@@ -63,6 +90,10 @@ type tvChannel struct {
 	OK      bool      `json:"ok"`
 	Error   string    `json:"error,omitempty"`
 	Checked time.Time `json:"checked,omitzero"`
+
+	// in the catalogue only: the language it was offered for, its other addresses
+	Lang string   `json:"lang,omitempty"`
+	Alt  []string `json:"alt,omitempty"`
 }
 
 type tvShow struct {
@@ -160,7 +191,20 @@ func (t *iptv) writeJSON(name string, v any) error {
 
 func (t *iptv) rules() (tvRules, error) {
 	var r tvRules
-	err := readJSON(t.path("regras.json"), &r)
+	if err := readJSON(t.path("regras.json"), &r); err != nil {
+		return r, err
+	}
+	for _, p := range r.Block.Channels {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return r, fmt.Errorf("regras.json: %w", err)
+		}
+		r.brands = append(r.brands, re)
+	}
+	err := readJSON(t.path("bloqueados.json"), &r.mine)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
 	return r, err
 }
 
@@ -180,11 +224,15 @@ func (t *iptv) channels() ([]tvChannel, error) {
 
 // save writes the list and the playlist made from it.
 func (t *iptv) save(list []tvChannel) error {
+	r, err := t.rules()
+	if err != nil {
+		return err
+	}
 	slices.SortStableFunc(list, func(a, b tvChannel) int { return cmp.Compare(a.Number, b.Number) })
 	if err := t.writeJSON("canais.json", list); err != nil {
 		return err
 	}
-	return t.write("canais.m3u", []byte(formatM3U(list)))
+	return t.write("canais.m3u", []byte(formatM3U(r.visible(list))))
 }
 
 var m3uAttr = regexp.MustCompile(`([a-z-]+)="([^"]*)"`)
@@ -237,13 +285,43 @@ func formatM3U(list []tvChannel) string {
 
 // ---------------------------------------------------------------- streams
 
-func (r tvRules) allowed(raw string) bool {
+func hostIn(host string, list []string) bool {
+	return slices.ContainsFunc(list, func(h string) bool { return host == h || strings.HasSuffix(host, "."+h) })
+}
+
+// refused says why a channel is never accepted, or "".
+func (r tvRules) refused(id, raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || strings.ContainsAny(raw, "\r\n\" ") {
-		return false
+		return "endereço sem HTTPS"
 	}
 	host := strings.ToLower(u.Hostname())
-	return slices.ContainsFunc(r.Hosts, func(h string) bool { return host == h || strings.HasSuffix(host, "."+h) })
+	switch {
+	case net.ParseIP(host) != nil || !strings.Contains(host, "."):
+		return "endereço IP, sem dono conhecido"
+	case hostIn(host, r.Block.Hosts):
+		return "retransmissão pirata (" + host + ")"
+	case !hostIn(host, r.Block.Except) && slices.ContainsFunc(r.brands, func(p *regexp.Regexp) bool { return p.MatchString(id) }):
+		return "canal de TV paga"
+	}
+	return ""
+}
+
+// blocked: by you, on the page.
+func (r tvRules) blocked(c tvChannel) bool {
+	u, err := url.Parse(c.URL)
+	return err != nil || slices.Contains(r.mine.Channels, c.ID) || slices.Contains(r.mine.Groups, c.Group) ||
+		hostIn(strings.ToLower(u.Hostname()), r.mine.Hosts)
+}
+
+func (r tvRules) visible(list []tvChannel) []tvChannel {
+	res := []tvChannel{}
+	for _, c := range list {
+		if !r.blocked(c) && r.refused(c.ID, c.URL) == "" {
+			res = append(res, c)
+		}
+	}
+	return res
 }
 
 func (t *iptv) get(ctx context.Context, cl *http.Client, addr string, limit int64) ([]byte, *url.URL, error) {
@@ -318,10 +396,10 @@ func nextHLS(s string) (uri string, segment bool) {
 	return uri, !master
 }
 
-// each runs f for every index, at most 8 at a time.
+// each runs f for every index, at most 16 at a time.
 func each(n int, f func(int)) {
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, 8)
+	slots := make(chan struct{}, 16)
 	for i := range n {
 		slots <- struct{}{}
 		wg.Go(func() { defer func() { <-slots }(); f(i) })
@@ -338,6 +416,12 @@ type catalogChannel struct {
 	Categories []string `json:"categories"`
 	NSFW       bool     `json:"is_nsfw"`
 	Closed     string   `json:"closed"`
+}
+
+type catalogFeed struct {
+	Channel   string   `json:"channel"`
+	ID        string   `json:"id"`
+	Languages []string `json:"languages"`
 }
 
 type catalogStream struct {
@@ -367,59 +451,85 @@ func lines(quality string) int {
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,80}$`)
 
-// fetchCatalog is the allowed part of the public catalogue: for each channel, its addresses,
-// best quality first.
-func (t *iptv) fetchCatalog(r tvRules) (map[string][]tvChannel, error) {
+// fetchCatalog is what may be taken from the public catalogue: for each channel, its addresses,
+// best quality first. The channels of the languages to add are named in the second result.
+func (t *iptv) fetchCatalog(r tvRules) (map[string][]tvChannel, map[string]bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	var streams []catalogStream
 	var infos []catalogChannel
-	for addr, v := range map[string]any{r.Catalog.Streams: &streams, r.Catalog.Channels: &infos} {
+	var feeds []catalogFeed
+	for addr, v := range map[string]any{r.Catalog.Streams: &streams, r.Catalog.Channels: &infos, r.Catalog.Feeds: &feeds} {
 		b, _, err := t.get(ctx, t.web, addr, 64<<20)
 		if err == nil {
 			err = json.Unmarshal(b, v)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("catálogo: %w", err)
+			return nil, nil, fmt.Errorf("catálogo: %w", err)
 		}
 	}
 	byID := map[string]catalogChannel{}
 	for _, c := range infos {
 		byID[c.ID] = c
 	}
-	found := map[string][]tvChannel{}
+	langs := map[[2]string][]string{}
+	for _, f := range feeds {
+		langs[[2]string{f.Channel, f.ID}] = f.Languages
+	}
+	speaks := func(s catalogStream, want []string) string { // the first wanted language it has
+		i := slices.IndexFunc(want, func(l string) bool { return slices.Contains(langs[[2]string{s.Channel, s.Feed}], l) })
+		if i < 0 {
+			return ""
+		}
+		return want[i]
+	}
+	add := map[string]bool{}
+	found, lang := map[string][]tvChannel{}, map[string]string{}
 	for _, s := range streams {
 		c, ok := byID[s.Channel]
 		id := tvID(s.Channel, s.Feed)
 		// a stream that wants a special browser or referrer is meant for one site's player
-		if !ok || c.NSFW || c.Closed != "" || s.UserAgent != "" || s.Referrer != "" || !idPattern.MatchString(id) || !r.allowed(s.URL) {
+		if !ok || c.NSFW || c.Closed != "" || s.UserAgent != "" || s.Referrer != "" || !idPattern.MatchString(id) || r.refused(s.Channel, s.URL) != "" {
 			continue
 		}
+		if speaks(s, r.Languages.Add) != "" {
+			add[id] = true
+		}
+		if lang[id] == "" {
+			lang[id] = speaks(s, r.Languages.Offer)
+		}
 		name := c.Name
-		if _, feed, ok := strings.Cut(id, "@"); ok {
+		if _, feed, ok := strings.Cut(id, "@"); ok && !slices.Contains([]string{"BR", "Brazil", "Portuguese", "INT"}, feed) {
 			name += " " + feed
 		}
 		found[id] = append(found[id], tvChannel{ID: id, Name: name, Group: tvGroup(c), Country: c.Country, Quality: s.Quality, URL: s.URL})
 	}
-	for _, l := range found {
+	for id, l := range found {
+		for i := range l {
+			l[i].Lang = lang[id]
+		}
 		slices.SortStableFunc(l, func(a, b tvChannel) int { return cmp.Compare(lines(b.Quality), lines(a.Quality)) })
 	}
-	return found, nil
+	return found, add, nil
+}
+
+// tvGroups: the first one whose category the channel has.
+var tvGroups = []struct{ category, group string }{
+	{"religious", "Religioso"}, {"kids", "Infantil"}, {"animation", "Infantil"}, {"news", "Notícias"},
+	{"business", "Notícias"}, {"weather", "Notícias"}, {"legislative", "Público"}, {"public", "Público"},
+	{"sports", "Esporte"}, {"movies", "Filmes"}, {"series", "Séries"}, {"music", "Música"},
+	{"documentary", "Documentários e cultura"}, {"science", "Documentários e cultura"},
+	{"culture", "Documentários e cultura"}, {"education", "Documentários e cultura"},
+	{"shop", "Compras"},
 }
 
 func tvGroup(c catalogChannel) string {
-	has := func(s string) bool { return slices.Contains(c.Categories, s) }
-	switch {
-	case c.Country == "BR":
-		return "Brasil"
-	case has("kids"), has("animation"):
-		return "Infantil"
-	case has("news"), has("business"):
-		return "Notícias"
-	case has("sports"):
-		return "Esporte"
+	for _, g := range tvGroups {
+		if slices.Contains(c.Categories, g.category) {
+			return g.group
+		}
 	}
-	return "Cultura e variedades"
+	return "Variedades e regionais"
 }
 
 // firstPlaying returns the first address that plays, skipping one already known to be dead.
@@ -436,37 +546,87 @@ func (t *iptv) firstPlaying(options []tvChannel, skip string) (tvChannel, bool) 
 	return tvChannel{}, false
 }
 
-// importCatalog looks for channels that are not in the list yet and keeps those that play.
-func (t *iptv) importCatalog() (int, error) {
+// importCatalog brings the channels that are not in the list yet: those in your languages that
+// play go into the list; the others are offered on the page and tested when you add them
+// (there are thousands).
+func (t *iptv) importCatalog() (added, offered int, err error) {
 	r, err := t.rules()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	have, err := t.channels()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	found, err := t.fetchCatalog(r)
+	found, add, err := t.fetchCatalog(r)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
+	urls := map[string]bool{}
 	for _, c := range have {
 		delete(found, c.ID)
-		for id, l := range found { // the same stream under another name
-			if slices.ContainsFunc(l, func(x tvChannel) bool { return x.URL == c.URL }) {
-				delete(found, id)
-			}
-		}
+		urls[c.URL] = true
 	}
-	ids := make([]string, 0, len(found))
-	for id := range found {
-		ids = append(ids, id)
+	var ids []string
+	offer := []tvChannel{}
+	for id, l := range found {
+		switch {
+		case slices.ContainsFunc(l, func(c tvChannel) bool { return urls[c.URL] }): // known under another name
+		case add[id]:
+			ids = append(ids, id)
+		case l[0].Lang != "":
+			c := l[0]
+			for _, x := range l[1:] {
+				c.Alt = append(c.Alt, x.URL)
+			}
+			offer = append(offer, c)
+		}
 	}
 	slices.Sort(ids)
 	res := make([]tvChannel, len(ids))
 	each(len(ids), func(i int) { res[i], _ = t.firstPlaying(found[ids[i]], "") })
-	res = slices.DeleteFunc(res, func(c tvChannel) bool { return !c.OK })
-	return len(res), t.writeJSON("catalogo.json", res)
+	byName := func(a, b tvChannel) int { return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Name, b.Name)) }
+	slices.SortStableFunc(res, byName)
+	slices.SortStableFunc(offer, byName)
+	next := nextNumber(have)
+	for _, c := range res {
+		if c.OK && !urls[c.URL] {
+			urls[c.URL] = true
+			c.Number, c.Lang = next, ""
+			next++
+			added++
+			have = append(have, c)
+		}
+	}
+	if err := t.writeJSON("catalogo.json", offer); err != nil {
+		return 0, 0, err
+	}
+	return added, len(offer), t.save(have)
+}
+
+// importAll imports, then brings the new channels' guide and tells Jellyfin.
+func (t *iptv) importAll() (map[string]any, error) {
+	added, offered, err := t.importCatalog()
+	if err != nil {
+		return nil, err
+	}
+	note := ""
+	if added > 0 { // with their guide, which also tells Jellyfin
+		if _, err := t.updateGuide(); err != nil {
+			log.Printf("iptv: %v", err)
+		}
+		note = t.tellJellyfin()
+	}
+	return map[string]any{"added": added, "offered": offered, "note": note}, nil
+}
+
+// nextNumber: imported channels start at 100, after the hand-picked ones.
+func nextNumber(list []tvChannel) int {
+	n := 99
+	for _, c := range list {
+		n = max(n, c.Number)
+	}
+	return n + 1
 }
 
 func (t *iptv) catalog() ([]tvChannel, error) {
@@ -498,10 +658,12 @@ func (t *iptv) check() (tvCheck, error) {
 	if err != nil {
 		return out, err
 	}
+	all := list
+	list = slices.DeleteFunc(slices.Clone(list), func(c tvChannel) bool { return r.blocked(c) })
 	errs := make([]error, len(list))
 	each(len(list), func(i int) {
-		if !r.allowed(list[i].URL) {
-			errs[i] = errors.New("endereço fora da lista de hosts permitidos")
+		if why := r.refused(list[i].ID, list[i].URL); why != "" {
+			errs[i] = errors.New(why)
 		} else if errs[i] = t.probe(list[i].URL); errs[i] != nil {
 			errs[i] = t.probe(list[i].URL) // a single hiccup does not count
 		}
@@ -519,7 +681,7 @@ func (t *iptv) check() (tvCheck, error) {
 	}
 	var found map[string][]tvChannel
 	if dead > 0 {
-		if found, err = t.fetchCatalog(r); err != nil {
+		if found, _, err = t.fetchCatalog(r); err != nil {
 			log.Printf("iptv: no replacement addresses: %v", err)
 		}
 	}
@@ -549,6 +711,11 @@ func (t *iptv) check() (tvCheck, error) {
 		}
 	}
 	out.Total = len(list)
+	for _, c := range all {
+		if r.blocked(c) {
+			list = append(list, c)
+		}
+	}
 	return out, t.save(list)
 }
 
@@ -566,8 +733,8 @@ func (t *iptv) add(id string) (tvChannel, error) {
 		return tvChannel{}, err
 	}
 	c := found[i]
-	if !r.allowed(c.URL) {
-		return c, errors.New("endereço fora da lista de hosts permitidos")
+	if why := r.refused(c.ID, c.URL); why != "" {
+		return c, errors.New(why)
 	}
 	list, err := t.channels()
 	if err != nil {
@@ -577,26 +744,60 @@ func (t *iptv) add(id string) (tvChannel, error) {
 		if x.ID == id {
 			return c, errors.New(x.Name + " já está na lista")
 		}
-		c.Number = max(c.Number, x.Number)
 	}
-	c.Number++
+	options := []tvChannel{c}
+	for _, u := range c.Alt {
+		if r.refused(c.ID, u) == "" {
+			x := c
+			x.URL = u
+			options = append(options, x)
+		}
+	}
+	c, ok := t.firstPlaying(options, "")
+	if !ok {
+		return found[i], errors.New(found[i].Name + " não está tocando agora")
+	}
+	c.Number, c.Lang, c.Alt = nextNumber(list), "", nil
 	if err := t.save(append(list, c)); err != nil {
 		return c, err
 	}
 	return c, t.writeJSON("catalogo.json", slices.Delete(found, i, i+1))
 }
 
-func (t *iptv) remove(id string) (tvChannel, error) {
+// block hides a channel, a group or a host (kind) from the TVs and from later imports;
+// unblocking brings back what was in the list.
+func (t *iptv) block(kind, value string, on bool) error {
+	r, err := t.rules()
+	if err != nil {
+		return err
+	}
 	list, err := t.channels()
 	if err != nil {
-		return tvChannel{}, err
+		return err
 	}
-	i := slices.IndexFunc(list, func(c tvChannel) bool { return c.ID == id })
-	if i < 0 {
-		return tvChannel{}, errors.New("canal não encontrado")
+	value = strings.TrimSpace(value)
+	var of *[]string
+	switch kind {
+	case "canal":
+		of = &r.mine.Channels
+	case "grupo":
+		of = &r.mine.Groups
+	case "host":
+		of, value = &r.mine.Hosts, strings.ToLower(value)
+	default:
+		return errors.New("tipo de bloqueio desconhecido")
 	}
-	c := list[i]
-	return c, t.save(slices.Delete(list, i, i+1))
+	if value == "" {
+		return errors.New("nada para bloquear")
+	}
+	*of = slices.DeleteFunc(*of, func(v string) bool { return v == value })
+	if on {
+		*of = append(*of, value)
+	}
+	if err := t.writeJSON("bloqueados.json", r.mine); err != nil {
+		return err
+	}
+	return t.save(list)
 }
 
 // ---------------------------------------------------------------- guide (XMLTV)
@@ -631,19 +832,36 @@ func (t *iptv) updateGuide() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	feeds := map[string]map[string][]string{} // feed: its channel id: our ids
+	services := make([]*regexp.Regexp, len(r.Guide.Services))
+	for i, v := range r.Guide.Services {
+		if services[i], err = regexp.Compile(v.Stream); err != nil || services[i].NumSubexp() != 1 {
+			return 0, fmt.Errorf("regras.json: guide.services: %q precisa de um grupo com o id", v.Stream)
+		}
+	}
+	source := func(c tvChannel) (addr, id string) {
+		if g, ok := r.Guide.Channels[c.ID]; ok {
+			return strings.ReplaceAll(r.Guide.URL, "{feed}", g[0]), g[1]
+		}
+		for i, re := range services {
+			if m := re.FindStringSubmatch(c.URL); m != nil {
+				return r.Guide.Services[i].URL, m[1]
+			}
+		}
+		return "", ""
+	}
+	feeds := map[string]map[string][]string{} // guide address: its channel id: our ids
 	var out bytes.Buffer
 	out.WriteString(xml.Header + "<tv>\n")
 	enc := xml.NewEncoder(&out)
-	for _, c := range list {
-		g, ok := r.Guide.Channels[c.ID]
-		if !ok {
+	for _, c := range r.visible(list) {
+		addr, id := source(c)
+		if addr == "" {
 			continue
 		}
-		if feeds[g[0]] == nil {
-			feeds[g[0]] = map[string][]string{}
+		if feeds[addr] == nil {
+			feeds[addr] = map[string][]string{}
 		}
-		feeds[g[0]][g[1]] = append(feeds[g[0]][g[1]], c.ID)
+		feeds[addr][id] = append(feeds[addr][id], c.ID)
 		if err := enc.Encode(xmltvChannel{ID: c.ID, Name: c.Name}); err != nil {
 			return 0, err
 		}
@@ -654,7 +872,7 @@ func (t *iptv) updateGuide() (int, error) {
 	var failed []string
 	for _, feed := range slices.Sorted(maps.Keys(feeds)) {
 		var shows []xmltvShow
-		b, _, err := t.get(ctx, t.web, strings.ReplaceAll(r.Guide.URL, "{feed}", feed), 64<<20)
+		b, _, err := t.get(ctx, t.web, feed, 64<<20)
 		if err == nil {
 			shows, err = readGuide(b, feeds[feed])
 		}
@@ -776,6 +994,7 @@ func (t *iptv) watchGuide(every time.Duration) {
 				log.Printf("iptv: guide updated, %d channels", n)
 				t.tellJellyfin()
 			}
+			debug.FreeOSMemory()
 			t.busy.Unlock()
 		}
 		time.Sleep(time.Hour)
@@ -809,13 +1028,16 @@ func (a *app) apiTV(w http.ResponseWriter, _ *http.Request) {
 	}
 	now := time.Now()
 	shows, updated, gerr := a.tv.shows(now)
-	if err = errors.Join(err, gerr); err != nil {
+	rules, rerr := a.tv.rules()
+	if err = errors.Join(err, gerr, rerr); err != nil {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
 	rows, ok := []tvRow{}, 0
 	var checked time.Time
-	for _, c := range list {
+	groups := map[string]int{}
+	for _, c := range rules.visible(list) {
+		groups[c.Group]++
 		row := tvRow{tvChannel: c}
 		for _, s := range shows[c.ID] {
 			if !s.Start.After(now) {
@@ -835,6 +1057,7 @@ func (a *app) apiTV(w http.ResponseWriter, _ *http.Request) {
 		rows = append(rows, row)
 	}
 	res["channels"], res["installed"], res["ok"] = rows, true, ok
+	res["groups"], res["blocked"] = tvGroupRows(groups), rules.blockedRows(list)
 	if !updated.IsZero() {
 		res["guideUpdated"] = updated
 	}
@@ -842,6 +1065,43 @@ func (a *app) apiTV(w http.ResponseWriter, _ *http.Request) {
 		res["checked"] = checked
 	}
 	reply(w, res)
+}
+
+type tvGroupRow struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+func tvGroupRows(m map[string]int) []tvGroupRow {
+	rows := []tvGroupRow{}
+	for _, g := range slices.Sorted(maps.Keys(m)) {
+		rows = append(rows, tvGroupRow{g, m[g]})
+	}
+	return rows
+}
+
+type tvBlockRow struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+	Name  string `json:"name"`
+}
+
+func (r tvRules) blockedRows(list []tvChannel) []tvBlockRow {
+	rows := []tvBlockRow{}
+	for _, v := range r.mine.Groups {
+		rows = append(rows, tvBlockRow{"grupo", v, v})
+	}
+	for _, v := range r.mine.Hosts {
+		rows = append(rows, tvBlockRow{"host", v, v})
+	}
+	for _, v := range r.mine.Channels {
+		name := v
+		if i := slices.IndexFunc(list, func(c tvChannel) bool { return c.ID == v }); i >= 0 {
+			name = list[i].Name
+		}
+		rows = append(rows, tvBlockRow{"canal", v, name})
+	}
+	return rows
 }
 
 func (a *app) apiTVGuide(w http.ResponseWriter, r *http.Request) {
@@ -857,19 +1117,41 @@ func (a *app) apiTVGuide(w http.ResponseWriter, r *http.Request) {
 	reply(w, list)
 }
 
-func (a *app) apiTVCatalog(w http.ResponseWriter, _ *http.Request) {
+// apiTVCatalog: how many channels are offered, by language and group; with ?lang=&group=,
+// those channels.
+func (a *app) apiTVCatalog(w http.ResponseWriter, r *http.Request) {
 	list, err := a.tv.catalog()
+	if len(list) > 0 && err == nil {
+		var rules tvRules
+		rules, err = a.tv.rules()
+		list = rules.visible(list)
+	}
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	reply(w, list)
+	type key struct{ lang, group string }
+	if q := r.URL.Query(); q.Get("group") != "" {
+		reply(w, slices.DeleteFunc(list, func(c tvChannel) bool { return key{c.Lang, c.Group} != key{q.Get("lang"), q.Get("group")} }))
+		return
+	}
+	count := map[key]int{}
+	for _, c := range list {
+		count[key{c.Lang, c.Group}]++
+	}
+	rows := []map[string]any{}
+	for k, n := range count {
+		rows = append(rows, map[string]any{"lang": k.lang, "group": k.group, "count": n})
+	}
+	reply(w, map[string]any{"total": len(list), "groups": rows})
 }
 
+type tvInput struct{ ID, Kind, Value string }
+
 // tvChange runs one change of the list at a time; f returns what the page shows.
-func (a *app) tvChange(f func(id string) (map[string]any, error)) http.Handler {
+func (a *app) tvChange(f func(tvInput) (map[string]any, error)) http.Handler {
 	return a.api(func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ ID string }
+		var in tvInput
 		if !decode(w, r, &in) {
 			return
 		}
@@ -878,7 +1160,8 @@ func (a *app) tvChange(f func(id string) (map[string]any, error)) http.Handler {
 			return
 		}
 		defer a.tv.busy.Unlock()
-		out, err := f(in.ID)
+		defer debug.FreeOSMemory() // the catalogue and the guides are tens of MB, needed only now
+		out, err := f(in)
 		if err != nil {
 			fail(w, http.StatusConflict, err)
 			return
@@ -892,7 +1175,7 @@ func (a *app) tvRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/tv", a.api(a.apiTV))
 	mux.Handle("GET /api/tv/guide", a.api(a.apiTVGuide))
 	mux.Handle("GET /api/tv/catalog", a.api(a.apiTVCatalog))
-	mux.Handle("POST /api/tv/check", a.tvChange(func(string) (map[string]any, error) {
+	mux.Handle("POST /api/tv/check", a.tvChange(func(tvInput) (map[string]any, error) {
 		c, err := t.check()
 		if err != nil {
 			return nil, err
@@ -905,26 +1188,29 @@ func (a *app) tvRoutes(mux *http.ServeMux) {
 		}
 		return map[string]any{"ok": c.OK, "total": c.Total, "notes": c.Notes}, nil
 	}))
-	mux.Handle("POST /api/tv/import", a.tvChange(func(string) (map[string]any, error) {
-		n, err := t.importCatalog()
-		return map[string]any{"found": n}, err
+	mux.Handle("POST /api/tv/import", a.tvChange(func(tvInput) (map[string]any, error) {
+		return t.importAll()
 	}))
-	mux.Handle("POST /api/tv/guide", a.tvChange(func(string) (map[string]any, error) {
+	mux.Handle("POST /api/tv/guide", a.tvChange(func(tvInput) (map[string]any, error) {
 		n, err := t.updateGuide()
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"channels": n, "note": t.tellJellyfin()}, nil
 	}))
-	one := func(f func(string) (tvChannel, error)) http.Handler {
-		return a.tvChange(func(id string) (map[string]any, error) {
-			c, err := f(id)
-			if err != nil {
+	mux.Handle("POST /api/tv/add", a.tvChange(func(in tvInput) (map[string]any, error) {
+		c, err := t.add(in.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"name": c.Name, "note": t.tellJellyfin()}, nil
+	}))
+	for path, on := range map[string]bool{"block": true, "unblock": false} {
+		mux.Handle("POST /api/tv/"+path, a.tvChange(func(in tvInput) (map[string]any, error) {
+			if err := t.block(in.Kind, in.Value, on); err != nil {
 				return nil, err
 			}
-			return map[string]any{"name": c.Name, "note": t.tellJellyfin()}, nil
-		})
+			return map[string]any{"value": in.Value, "note": t.tellJellyfin()}, nil
+		}))
 	}
-	mux.Handle("POST /api/tv/add", one(t.add))
-	mux.Handle("POST /api/tv/remove", one(t.remove))
 }

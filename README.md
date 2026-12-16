@@ -16,8 +16,9 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
 - **tasks**: the ztask board, from every computer's store pushed to the box.
 - **tv**: the free-to-air channels of the lab's Jellyfin (`$HOMELAB_DIR/iptv`): what is on now, the
   schedule, a check that repairs or hides channels that stopped, and an importer for the public
-  iptv-org catalogue. Only HTTPS streams on the hosts of `iptv/regras.json` are accepted, and
-  addresses on private networks are never followed. The guide is renewed every 12 h.
+  iptv-org catalogue. Everything is taken except the pay-TV restreams listed in
+  `iptv/regras.json`, addresses without HTTPS, and the channels, groups and hosts you block. Addresses on
+  private networks are never followed when testing. The guide is renewed every 12 h.
 - `LAB_IP` is kept equal to the box's LAN address (checked every minute).
 
 ## API
@@ -35,18 +36,20 @@ with the visitor's cookie and Origin (`"session": true` sources), so these check
 | `POST /api/settings` `{values: {KEY: value}, clear: [KEY]}` | `{changed, count}` |
 | `POST /api/settings/apply` | `{output}` |
 | `GET /api/tasks` | `{tasks: [...], stores: [...]}`: open tasks first by status and priority |
-| `GET /api/tv` | `{installed, ok, checked, guideUpdated, channels: [{id, name, number, group, url, ok, error, now, next}]}` |
+| `GET /api/tv` | `{installed, ok, checked, guideUpdated, channels: [{id, name, number, group, url, ok, error, now, next}], groups: [{name, count}], blocked: [{kind, value, name}]}` |
 | `GET /api/tv/guide?id=` | `[{start, stop, title, sub, desc}]`, from now on |
-| `GET /api/tv/catalog` | what the last import found |
+| `GET /api/tv/catalog` | what the last import offers: `{total, groups: [{lang, group, count}]}`; with `?lang=&group=`, those channels |
 | `POST /api/tv/check` `{}` | tests every channel: `{ok, total, notes}` |
-| `POST /api/tv/import` `{}` | searches the catalogue: `{found}` |
+| `POST /api/tv/import` `{}` | searches the catalogue: `{added, offered, note}` |
 | `POST /api/tv/guide` `{}` | downloads the guide: `{channels, note}` |
-| `POST /api/tv/add`, `/api/tv/remove` `{id}` | `{name, note}` |
+| `POST /api/tv/add` `{id}` | `{name, note}` |
+| `POST /api/tv/block`, `/api/tv/unblock` `{kind, value}` | kind: `canal` (its id), `grupo` or `host` |
 
 ## Run
 
     go test ./...
     labctl serve     # LISTEN (127.0.0.1:8090), HOMELAB_DIR, WG_DIR, LAB_DOMAIN, ADGUARD_URL, ADMIN_IP_PORT
+    labctl tv-import # what the tv tab's "buscar no catálogo" does
     labctl passwd    # new password on stdin
 
 It is deployed by the home lab setup in
