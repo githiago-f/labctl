@@ -49,11 +49,20 @@ func TestTVCheck(t *testing.T) {
 		t.Fatalf("the list changed during an outage (%v)", err)
 	}
 	tv.ready = func() error { return errors.New("down") }
+	var said []string
+	tv.tell = func(title, body string) { said = append(said, title+": "+body) }
 	tv.begin()
 	tv.round(1)
 	m, err := tv.monitor()
 	if err != nil || m.Error != "down" || tv.read("canais.json") != before || tv.mon.running {
 		t.Fatalf("%+v %v", m, err)
+	}
+	if len(said) != 1 || !strings.Contains(said[0], "não testados") {
+		t.Fatalf("%q", said)
+	}
+	tv.begin()
+	if tv.round(1); len(said) != 1 {
+		t.Fatalf("the same outage was told twice: %q", said)
 	}
 	if now := m.Finished; m.due(6*time.Hour, now.Add(50*time.Minute)) || !m.due(6*time.Hour, now.Add(time.Hour)) {
 		t.Fatal("after an outage it should try again in an hour")

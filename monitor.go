@@ -200,9 +200,13 @@ func (t *iptv) round(strikes int) {
 		log.Printf("iptv: %v (starting it again)", merr)
 		m = tvMonitor{}
 	}
+	failedBefore := m.Error != ""
 	m.Finished, m.Error = time.Now(), ""
 	if err != nil {
 		m.Error = err.Error()
+		if !failedBefore { // it tries again every hour: once is enough
+			t.tell("Canais não testados", m.Error)
+		}
 		log.Printf("iptv: channels not tested: %v", err)
 	} else {
 		m.OK, m.Total = ok, total
@@ -212,10 +216,26 @@ func (t *iptv) round(strikes int) {
 		if after, _ := os.ReadFile(t.path("canais.m3u")); string(after) != string(before) {
 			m.Error = t.tellJellyfin()
 		}
+		if len(changes) > 0 {
+			t.tell(fmt.Sprintf("TV: %d de %d canais tocando", ok, total), changesText(changes))
+		}
 	}
 	if err := t.writeJSON("monitor.json", m); err != nil {
 		log.Printf("iptv: %v", err)
 	}
+}
+
+// changesText lists the first changes, to fit a notification.
+func changesText(changes []tvChange) string {
+	var lines []string
+	for i, c := range changes {
+		if i == 8 {
+			lines = append(lines, fmt.Sprintf("e mais %d, no painel", len(changes)-i))
+			break
+		}
+		lines = append(lines, clip(c.Name, 40)+": "+clip(c.What, 80))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // check plays every channel. One that failed `strikes` tests in a row gets a new address from

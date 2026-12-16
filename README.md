@@ -23,6 +23,11 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
   Jellyfin does, and wants image and sound: every 6 h when nobody is watching, or with "testar
   agora". A channel that fails two tests in a row (one, when asked by hand) gets another address from the
   catalogue or leaves the TVs, and returns when it plays again.
+- **notifications** through the lab's gopush (skipped without it), one topic per subject: `lab-tv` (what the
+  monitor changed), `lab-saude` (a service that stopped or keeps restarting, disk, memory, internet, a
+  reboot: told after three minutes, and again when it is over) and `lab-admin` (settings, WireGuard devices,
+  password, failed logins, a new LAB_IP). `labctl invite phone work` prints each device's links (single
+  use, 15 minutes). Keys and state: `$HOMELAB_DIR/notify`, root only. It cannot tell that the box is off.
 - `LAB_IP` is kept equal to the box's LAN address (checked every minute).
 
 ## API
@@ -53,6 +58,7 @@ with the visitor's cookie and Origin (`"session": true` sources), so these check
 
     go test ./...
     labctl serve     # LISTEN (127.0.0.1:8090), HOMELAB_DIR, WG_DIR, LAB_DOMAIN, ADGUARD_URL, ADMIN_IP_PORT
+    docker exec homelab-labctl-1 labctl invite desktop work phone
     labctl tv-import # what the tv tab's "buscar no catálogo" does
     labctl passwd    # new password on stdin
 
