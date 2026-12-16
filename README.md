@@ -24,7 +24,7 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
   agora". A channel that fails two tests in a row (one, when asked by hand) gets another address from the
   catalogue or leaves the TVs, and returns when it plays again.
 - **notifications** through the lab's gopush (skipped without it), one topic per subject: `lab-tv` (what the
-  monitor changed), `lab-saude` (a service that stopped or keeps restarting, disk, memory, internet, a
+  monitor changed, and the result of the first round and of those asked by hand), `lab-saude` (a service that stopped or keeps restarting, disk, memory, internet, a
   reboot: told after three minutes, and again when it is over) and `lab-admin` (settings, WireGuard devices,
   password, failed logins, a new LAB_IP). `labctl invite phone work` prints each device's links (single
   use, 15 minutes). Keys and state: `$HOMELAB_DIR/notify`, root only. It cannot tell that the box is off.

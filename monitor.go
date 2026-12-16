@@ -200,7 +200,7 @@ func (t *iptv) round(strikes int) {
 		log.Printf("iptv: %v (starting it again)", merr)
 		m = tvMonitor{}
 	}
-	failedBefore := m.Error != ""
+	failedBefore, asked := m.Error != "", strikes == 1 || m.Finished.IsZero()
 	m.Finished, m.Error = time.Now(), ""
 	if err != nil {
 		m.Error = err.Error()
@@ -216,13 +216,41 @@ func (t *iptv) round(strikes int) {
 		if after, _ := os.ReadFile(t.path("canais.m3u")); string(after) != string(before) {
 			m.Error = t.tellJellyfin()
 		}
-		if len(changes) > 0 {
-			t.tell(fmt.Sprintf("TV: %d de %d canais tocando", ok, total), changesText(changes))
+		if asked || len(changes) > 0 { // a routine round where nothing changed says nothing
+			title, text := t.summary(ok, total, changes)
+			t.tell(title, text)
 		}
 	}
 	if err := t.writeJSON("monitor.json", m); err != nil {
 		log.Printf("iptv: %v", err)
 	}
+}
+
+// summary is a round as a notification: what changed, and which channels failed but are still
+// on the TVs.
+func (t *iptv) summary(ok, total int, changes []tvChange) (title, text string) {
+	var lines, weak []string
+	if len(changes) > 0 {
+		lines = append(lines, changesText(changes))
+	}
+	r, _ := t.rules()
+	list, _ := t.channels()
+	for _, c := range r.visible(list) {
+		if c.state() == "unstable" {
+			weak = append(weak, clip(c.Name, 40))
+		}
+	}
+	if n := len(weak); n > 0 {
+		names := strings.Join(weak[:min(n, 12)], ", ")
+		if n > 12 {
+			names += fmt.Sprintf(" e mais %d", n-12)
+		}
+		lines = append(lines, fmt.Sprintf("%d falharam e saem se falharem de novo: %s", n, names))
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "Todos tocaram, nada mudou.")
+	}
+	return fmt.Sprintf("TV: %d de %d canais tocando", ok-len(weak), total), strings.Join(lines, "\n")
 }
 
 // changesText lists the first changes, to fit a notification.

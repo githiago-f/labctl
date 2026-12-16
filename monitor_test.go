@@ -88,8 +88,25 @@ func TestTVCheckKeepsChanges(t *testing.T) {
 		t.Fatal(m)
 	}
 	told = 0
+	said := []string{}
+	tv.tell = func(title, body string) { said = append(said, title+": "+body) }
 	tv.begin()
 	tv.round(2)
+	if len(said) != 0 {
+		t.Fatalf("a routine round where nothing changed said %q", said)
+	}
+	tv.decode = func(addr string) error {
+		if strings.Contains(addr, "/a/") {
+			return errors.New("sem som")
+		}
+		return nil
+	}
+	tv.put(t, "monitor.json", `{}`)
+	tv.begin()
+	tv.round(2) // the first round ever
+	if len(said) != 1 || said[0] != "TV: 1 de 2 canais tocando: 1 falharam e saem se falharem de novo: Canal A" {
+		t.Fatalf("%q", said)
+	}
 	if told != 0 {
 		t.Fatal("Jellyfin was told although nothing changed")
 	}
