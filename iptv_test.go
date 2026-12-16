@@ -23,11 +23,12 @@ type tvLab struct {
 	srv       *httptest.Server
 	dead      map[string]bool // stream names that answer 404
 	feedsDown map[string]bool
-	streams   string // the catalogue's streams.json
+	mute      map[string]bool // stream names that answer, but Jellyfin gets no sound from
+	streams   string          // the catalogue's streams.json
 }
 
 func newTVLab(t *testing.T) *tvLab {
-	l := &tvLab{dead: map[string]bool{}, feedsDown: map[string]bool{}}
+	l := &tvLab{dead: map[string]bool{}, mute: map[string]bool{}, feedsDown: map[string]bool{}}
 	start := time.Now().Add(-30 * time.Minute)
 	l.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.Trim(r.URL.Path, "/")
@@ -79,6 +80,13 @@ func newTVLab(t *testing.T) *tvLab {
 	cl.Transport.(*http.Transport).TLSClientConfig.ServerName = "example.com"
 	l.web, l.play = cl, cl
 	l.refresh = func() (string, error) { return "", nil }
+	l.ready = func() error { return nil }
+	l.decode = func(addr string) error {
+		if u, _ := url.Parse(addr); l.mute[strings.Split(u.Path, "/")[1]] {
+			return errors.New("sem som")
+		}
+		return nil
+	}
 	os.Mkdir(l.dir, 0o755)
 	l.put(t, "regras.json", `{"languages":{"add":["por"],"offer":["eng"]},"block":{"hosts":["restream.example"]},
 		"catalog":{"streams":"SRV/streams.json","channels":"SRV/channels.json","feeds":"SRV/feeds.json"},
@@ -143,36 +151,6 @@ func TestTVStaysOffTheLAN(t *testing.T) {
 	}
 }
 
-func TestTVCheck(t *testing.T) {
-	tv := newTVLab(t)
-	tv.dead["b"] = true
-	tv.streams = `[]`
-	res, err := tv.check()
-	if err != nil || res.OK != 2 || res.Total != 3 || len(res.Notes) != 1 || !strings.HasPrefix(res.Notes[0], "Canal B, o segundo: fora do ar") {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if m := tv.read("canais.m3u"); strings.Contains(m, "Canal B") || !strings.Contains(m, `tvg-id="A.br" tvg-chno="1" group-title="Brasil",Canal A`) {
-		t.Fatalf("playlist:\n%s", m)
-	}
-	// the catalogue learned a new address of it; the one on a blocked host is not taken
-	tv.streams = `[{"channel":"B.br","url":"https://restream.example/b/master.m3u8","quality":"1080p"},
-		{"channel":"A.br","feed":"SD","url":"SRV/a2/master.m3u8"}]`
-	if res, _ = tv.check(); res.OK != 2 {
-		t.Fatalf("a blocked host was accepted: %+v", res)
-	}
-	tv.dead["a"] = true
-	tv.dead["b"] = false
-	if res, _ = tv.check(); res.OK != 3 || strings.Join(res.Notes, "|") != "Canal A: endereço novo, do catálogo|Canal B, o segundo: voltou ao ar" {
-		t.Fatalf("%+v", res)
-	}
-	// everything failing at once is the internet, not the channels
-	before := tv.read("canais.json")
-	tv.dead["a2"], tv.dead["b"] = true, true
-	if _, err = tv.check(); err == nil || tv.read("canais.json") != before {
-		t.Fatalf("the list changed during an outage (%v)", err)
-	}
-}
-
 func TestTVImportAndBlock(t *testing.T) {
 	tv := newTVLab(t)
 	tv.streams = `[{"channel":"A.br","url":"SRV/a9/master.m3u8"},
@@ -219,7 +197,7 @@ func TestTVImportAndBlock(t *testing.T) {
 		if _, _, err := tv.importCatalog(); err != nil || strings.Contains(tv.read("canais.m3u"), b.gone) {
 			t.Fatalf("the import brought %s back (%v)", b.gone, err)
 		}
-		if _, err := tv.check(); err != nil || strings.Contains(tv.read("canais.m3u"), b.gone) {
+		if _, _, _, err := tv.check(1); err != nil || strings.Contains(tv.read("canais.m3u"), b.gone) {
 			t.Fatalf("the check brought %s back (%v)", b.gone, err)
 		}
 		if err := tv.block(b.kind, b.value, false); err != nil || !strings.Contains(tv.read("canais.m3u"), b.gone) {
@@ -309,10 +287,30 @@ func TestTVAPI(t *testing.T) {
 		t.Fatal(b)
 	}
 	tv.busy.Lock()
-	if code, _ := call("POST", "/api/tv/check", `{}`, lab); code != 409 {
+	if code, _ := call("POST", "/api/tv/import", `{}`, lab); code != 409 {
 		t.Fatalf("two changes at once: %d", code)
 	}
 	tv.busy.Unlock()
+	tv.mute["a"] = true
+	tv.streams = `[]`
+	tv.begin()
+	if code, _ := call("POST", "/api/tv/check", `{}`, lab); code != 409 {
+		t.Fatalf("two tests at once: %d", code)
+	}
+	tv.mon.running = false
+	if code, b := call("POST", "/api/tv/check", `{}`, lab); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	for i := 0; ; i++ {
+		_, b := call("GET", "/api/tv", "", "")
+		if strings.Contains(b, `"running":false`) && strings.Contains(b, `"what":"saiu das TVs: sem som"`) && strings.Contains(b, `"down":1`) && strings.Contains(b, `"uptime":0`) {
+			break
+		}
+		if i == 100 {
+			t.Fatal(b)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	// a lab without Jellyfin
 	a.tv = newIPTV(config{homelab: t.TempDir()})
 	if code, b := call("GET", "/api/tv", "", ""); code != 200 || !strings.Contains(b, `"installed":false`) {

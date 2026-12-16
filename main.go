@@ -108,6 +108,7 @@ func serve(cfg config) {
 	app := newApp(cfg)
 	go cfg.watchLabIP(time.Minute)
 	go app.tv.watchGuide(12 * time.Hour)
+	go app.tv.watchChannels(6 * time.Hour)
 	srv := &http.Server{
 		Addr:              cfg.listen,
 		Handler:           app.routes(),

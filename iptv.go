@@ -10,6 +10,7 @@ package main
 //	catalogo.json   what the last catalogue import found that is not in the list
 //	canais.m3u      made from canais.json: only the channels that play; Jellyfin's tuner
 //	guia.xml        the TV guide (XMLTV) of those channels
+//	monitor.json    the last test of every channel and what changed lately (monitor.go)
 //
 // The catalogue (iptv-org) is made by volunteers and mixes broadcasters' own streams with
 // restreams of pay TV. Everything in it is taken except what the blocklists name, plain HTTP
@@ -90,6 +91,8 @@ type tvChannel struct {
 	OK      bool      `json:"ok"`
 	Error   string    `json:"error,omitempty"`
 	Checked time.Time `json:"checked,omitzero"`
+	Fails   int       `json:"fails,omitempty"`   // tests failed in a row
+	History string    `json:"history,omitempty"` // the last tests, oldest first: + played, - did not
 
 	// in the catalogue only: the language it was offered for, its other addresses
 	Lang string   `json:"lang,omitempty"`
@@ -106,10 +109,13 @@ type tvShow struct {
 
 type iptv struct {
 	dir     string
-	web     *http.Client           // the catalogue and the guide
-	play    *http.Client           // streams: HTTPS and public addresses only
-	refresh func() (string, error) // makes Jellyfin read the list and the guide again
-	busy    sync.Mutex             // one change at a time
+	web     *http.Client            // the catalogue and the guide
+	play    *http.Client            // streams: HTTPS and public addresses only
+	refresh func() (string, error)  // makes Jellyfin read the list and the guide again
+	busy    sync.Mutex              // one change at a time
+	decode  func(addr string) error // plays a stream with Jellyfin's own ffmpeg
+	ready   func() error            // whether decode can work now (Jellyfin is running)
+	mon     tvProgress
 }
 
 var errBusy = errors.New("já há uma atualização de canais em andamento")
@@ -119,9 +125,11 @@ func newIPTV(c config) *iptv {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext, tr.Proxy = dialer.DialContext, nil
 	return &iptv{
-		dir:  filepath.Join(c.homelab, "iptv"),
-		web:  &http.Client{Timeout: 2 * time.Minute, Transport: tr, CheckRedirect: httpsOnly},
-		play: &http.Client{Timeout: 20 * time.Second, Transport: tr, CheckRedirect: httpsOnly},
+		decode: c.jellyfinPlays,
+		ready:  c.jellyfinReady,
+		dir:    filepath.Join(c.homelab, "iptv"),
+		web:    &http.Client{Timeout: 2 * time.Minute, Transport: tr, CheckRedirect: httpsOnly},
+		play:   &http.Client{Timeout: 20 * time.Second, Transport: tr, CheckRedirect: httpsOnly},
 		refresh: func() (string, error) {
 			return run(4*time.Minute, []string{"HOMELAB_DIR=" + c.homelab}, "bash", filepath.Join(c.homelab, "bootstrap-jellyfin.sh"))
 		},
@@ -533,12 +541,12 @@ func tvGroup(c catalogChannel) string {
 }
 
 // firstPlaying returns the first address that plays, skipping one already known to be dead.
-func (t *iptv) firstPlaying(options []tvChannel, skip string) (tvChannel, bool) {
+func (t *iptv) firstPlaying(options []tvChannel, skip string, test func(string) error) (tvChannel, bool) {
 	for i, c := range options {
 		if i == 6 {
 			break
 		}
-		if c.URL != skip && t.probe(c.URL) == nil {
+		if c.URL != skip && test(c.URL) == nil {
 			c.OK, c.Checked = true, time.Now()
 			return c, true
 		}
@@ -547,7 +555,7 @@ func (t *iptv) firstPlaying(options []tvChannel, skip string) (tvChannel, bool) 
 }
 
 // importCatalog brings the channels that are not in the list yet: those in your languages that
-// play go into the list; the others are offered on the page and tested when you add them
+// play go into the list (a light test: the monitor plays them later); the others are offered on the page and tested when you add them
 // (there are thousands).
 func (t *iptv) importCatalog() (added, offered int, err error) {
 	r, err := t.rules()
@@ -584,7 +592,7 @@ func (t *iptv) importCatalog() (added, offered int, err error) {
 	}
 	slices.Sort(ids)
 	res := make([]tvChannel, len(ids))
-	each(len(ids), func(i int) { res[i], _ = t.firstPlaying(found[ids[i]], "") })
+	each(len(ids), func(i int) { res[i], _ = t.firstPlaying(found[ids[i]], "", t.probe) })
 	byName := func(a, b tvChannel) int { return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Name, b.Name)) }
 	slices.SortStableFunc(res, byName)
 	slices.SortStableFunc(offer, byName)
@@ -640,85 +648,6 @@ func (t *iptv) catalog() ([]tvChannel, error) {
 
 // ---------------------------------------------------------------- the list
 
-type tvCheck struct {
-	OK    int      `json:"ok"`
-	Total int      `json:"total"`
-	Notes []string `json:"notes"` // what changed, one line each
-}
-
-// check tries every channel. One that stopped gets a new address from the catalogue when there
-// is one; otherwise it leaves the TVs but stays on the page, and returns once it plays again.
-func (t *iptv) check() (tvCheck, error) {
-	out := tvCheck{Notes: []string{}}
-	r, err := t.rules()
-	if err != nil {
-		return out, err
-	}
-	list, err := t.channels()
-	if err != nil {
-		return out, err
-	}
-	all := list
-	list = slices.DeleteFunc(slices.Clone(list), func(c tvChannel) bool { return r.blocked(c) })
-	errs := make([]error, len(list))
-	each(len(list), func(i int) {
-		if why := r.refused(list[i].ID, list[i].URL); why != "" {
-			errs[i] = errors.New(why)
-		} else if errs[i] = t.probe(list[i].URL); errs[i] != nil {
-			errs[i] = t.probe(list[i].URL) // a single hiccup does not count
-		}
-	})
-	dead := 0
-	var last error
-	for _, e := range errs {
-		if e != nil {
-			dead++
-			last = e
-		}
-	}
-	if dead*2 > len(list) {
-		return out, fmt.Errorf("%d de %d canais falharam ao mesmo tempo (%v): parece problema de internet, a lista não foi alterada", dead, len(list), last)
-	}
-	var found map[string][]tvChannel
-	if dead > 0 {
-		if found, _, err = t.fetchCatalog(r); err != nil {
-			log.Printf("iptv: no replacement addresses: %v", err)
-		}
-	}
-	now := time.Now()
-	moved := make([]bool, len(list))
-	each(len(list), func(i int) {
-		if errs[i] != nil {
-			if c, ok := t.firstPlaying(found[list[i].ID], list[i].URL); ok {
-				list[i].URL, list[i].Quality, errs[i], moved[i] = c.URL, c.Quality, nil, true
-			}
-		}
-	})
-	for i := range list {
-		c, was := &list[i], list[i].OK
-		c.OK, c.Error, c.Checked = errs[i] == nil, "", now
-		switch {
-		case moved[i]:
-			out.Notes = append(out.Notes, c.Name+": endereço novo, do catálogo")
-		case c.OK && !was:
-			out.Notes = append(out.Notes, c.Name+": voltou ao ar")
-		case !c.OK:
-			c.Error = errs[i].Error()
-			out.Notes = append(out.Notes, c.Name+": fora do ar ("+c.Error+")")
-		}
-		if c.OK {
-			out.OK++
-		}
-	}
-	out.Total = len(list)
-	for _, c := range all {
-		if r.blocked(c) {
-			list = append(list, c)
-		}
-	}
-	return out, t.save(list)
-}
-
 func (t *iptv) add(id string) (tvChannel, error) {
 	found, err := t.catalog()
 	if err != nil {
@@ -753,7 +682,7 @@ func (t *iptv) add(id string) (tvChannel, error) {
 			options = append(options, x)
 		}
 	}
-	c, ok := t.firstPlaying(options, "")
+	c, ok := t.firstPlaying(options, "", t.test)
 	if !ok {
 		return found[i], errors.New(found[i].Name + " não está tocando agora")
 	}
@@ -1014,9 +943,11 @@ func (t *iptv) tellJellyfin() string {
 
 type tvRow struct {
 	tvChannel
-	Guide bool    `json:"guide"`
-	Now   *tvShow `json:"now,omitempty"`
-	Next  *tvShow `json:"next,omitempty"`
+	Uptime int     `json:"uptime"` // % of the last tests that played
+	State  string  `json:"state"`  // ok, unstable (failed the last test, still on the TVs), down
+	Guide  bool    `json:"guide"`
+	Now    *tvShow `json:"now,omitempty"`
+	Next   *tvShow `json:"next,omitempty"`
 }
 
 func (a *app) apiTV(w http.ResponseWriter, _ *http.Request) {
@@ -1033,12 +964,12 @@ func (a *app) apiTV(w http.ResponseWriter, _ *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	rows, ok := []tvRow{}, 0
+	rows, ok, unstable := []tvRow{}, 0, 0
 	var checked time.Time
 	groups := map[string]int{}
 	for _, c := range rules.visible(list) {
 		groups[c.Group]++
-		row := tvRow{tvChannel: c}
+		row := tvRow{tvChannel: c, Uptime: c.uptime(), State: c.state()}
 		for _, s := range shows[c.ID] {
 			if !s.Start.After(now) {
 				row.Now = &s
@@ -1051,12 +982,16 @@ func (a *app) apiTV(w http.ResponseWriter, _ *http.Request) {
 		if c.OK {
 			ok++
 		}
+		if row.State == "unstable" {
+			unstable++
+		}
 		if c.Checked.After(checked) {
 			checked = c.Checked
 		}
 		rows = append(rows, row)
 	}
 	res["channels"], res["installed"], res["ok"] = rows, true, ok
+	res["unstable"], res["down"], res["monitor"] = unstable, len(rows)-ok, a.tv.monitorView()
 	res["groups"], res["blocked"] = tvGroupRows(groups), rules.blockedRows(list)
 	if !updated.IsZero() {
 		res["guideUpdated"] = updated
@@ -1175,19 +1110,7 @@ func (a *app) tvRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/tv", a.api(a.apiTV))
 	mux.Handle("GET /api/tv/guide", a.api(a.apiTVGuide))
 	mux.Handle("GET /api/tv/catalog", a.api(a.apiTVCatalog))
-	mux.Handle("POST /api/tv/check", a.tvChange(func(tvInput) (map[string]any, error) {
-		c, err := t.check()
-		if err != nil {
-			return nil, err
-		}
-		if note := t.tellJellyfin(); note != "" {
-			c.Notes = append(c.Notes, note)
-		}
-		if len(c.Notes) == 0 {
-			c.Notes = append(c.Notes, "nada mudou")
-		}
-		return map[string]any{"ok": c.OK, "total": c.Total, "notes": c.Notes}, nil
-	}))
+	mux.Handle("POST /api/tv/check", a.api(a.apiTVCheck))
 	mux.Handle("POST /api/tv/import", a.tvChange(func(tvInput) (map[string]any, error) {
 		return t.importAll()
 	}))

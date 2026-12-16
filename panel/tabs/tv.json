@@ -10,9 +10,9 @@
                    "params": {"id": {"pattern": "^[A-Za-z0-9._@+-]{1,80}$"}}}
   },
   "actions": {
-    "tv-check": {"type": "http", "url": "${LABCTL_URL}/api/tv/check", "session": true, "body": {}, "timeout": "10m",
-      "label": "atualizar canais", "confirm": "Testa todos os canais (leva até uns minutos). Os que pararam ganham um endereço novo do catálogo, se houver, ou saem das TVs até voltarem.",
-      "done": "{ok} de {total} canais no ar", "refresh": ["tv"], "show": [{"type": "pre", "value": "{notes|join:\n}"}]},
+    "tv-check": {"type": "http", "url": "${LABCTL_URL}/api/tv/check", "session": true, "body": {},
+      "label": "testar agora", "confirm": "Toca uns segundos de cada canal, como o Jellyfin faz (imagem e som). Leva vários minutos e usa a internet da casa; dá para acompanhar aqui. Os que falharem ganham um endereço novo do catálogo, se houver, ou saem das TVs até voltarem.",
+      "done": "teste começou: acompanhe no monitor", "refresh": ["tv"]},
     "tv-import": {"type": "http", "url": "${LABCTL_URL}/api/tv/import", "session": true, "body": {}, "timeout": "10m",
       "label": "buscar no catálogo", "confirm": "Baixa o catálogo público (iptv-org) e traz o que você ainda não tem. Os canais em português que tocam entram direto na lista; os em inglês e espanhol ficam aqui, para escolher. Pode levar alguns minutos.",
       "done": "{added} canais adicionados, {offered} para escolher {note}", "refresh": ["tv", "tv-catalog", "tv-offer"]},
@@ -28,15 +28,26 @@
       "params": {"kind": {"enum": ["canal", "grupo", "host"]}, "value": {"pattern": "^[^\\r\\n]{1,120}$", "label": "domínio"}},
       "label": "desbloquear", "done": "{value} desbloqueado {note}", "refresh": ["tv", "tv-catalog", "tv-offer"]}
   },
-  "layout": {"columns": "repeat(2, minmax(0, 1fr))", "areas": ["now now", "groups blocked", "import import"]},
+  "layout": {"columns": "repeat(2, minmax(0, 1fr))", "areas": ["monitor monitor", "now now", "groups blocked", "import import"]},
   "widgets": [
+    {"type": "box", "title": "monitor", "area": "monitor", "color": "blue", "source": "tv",
+     "note": "{ok} tocando · {unstable} instáveis · {down} fora das TVs",
+     "children": [
+       {"type": "buttons", "items": [{"label": "testar agora", "primary": true, "action": "tv-check"}]},
+       {"type": "text", "dim": true, "text": "último teste: {monitor.finished|datetime|or:ainda não} · em andamento: {monitor.running|yesno:sim/não} ({monitor.done} de {monitor.testing}) · sozinho a cada 6 h, quando ninguém está assistindo. Um canal sai das TVs depois de falhar em dois testes seguidos e volta quando tocar de novo."},
+       {"type": "text", "text": "{monitor.error}"},
+       {"type": "table", "class": "spaced", "rows": "monitor.changes", "key": "{time}/{name}", "sort": "time", "desc": true, "empty": "nenhuma mudança até agora",
+        "columns": [
+          {"label": "quando", "value": "{time|datetime}", "sort": "time", "class": [["true", "dim"]]},
+          {"label": "canal", "value": "{name}", "sort": "name", "asc": true, "class": [["true", "strong"]]},
+          {"label": "o que mudou", "value": "{what}", "grow": true, "class": [["ok", "ok"], ["!ok", "bad"]]}]}
+     ]},
     {"type": "box", "title": "agora na tv", "area": "now", "color": "green", "source": "tv",
      "note": "{ok} de {channels|len} no ar",
      "children": [
        {"type": "buttons", "items": [
-         {"label": "atualizar canais", "primary": true, "action": "tv-check"},
          {"label": "atualizar programação", "action": "tv-guide-update"}]},
-       {"type": "text", "dim": true, "text": "canais testados: {checked|datetime|or:ainda não} · programação de: {guideUpdated|datetime|or:ainda não} (renovada sozinha a cada 12 h)"},
+       {"type": "text", "dim": true, "text": "programação de: {guideUpdated|datetime|or:ainda não} (renovada sozinha a cada 12 h)"},
        {"type": "table", "class": "spaced", "rows": "channels", "key": "{id}", "sort": "number", "desc": false, "filter": true, "empty": "nenhum canal: o Jellyfin está instalado?",
         "columns": [
           {"label": "nº", "value": "{number}", "sort": "number", "asc": true, "align": "right", "narrow": false, "class": [["true", "dim"]]},
@@ -45,7 +56,8 @@
           {"label": "até", "value": "{now.stop|time|slice:0:5}", "narrow": false, "class": [["true", "dim"]]},
           {"label": "a seguir", "value": "{next.title|clip:36}", "narrow": false, "class": [["true", "dim"]]},
           {"label": "grupo", "value": "{group}", "sort": "group", "asc": true, "narrow": false, "class": [["true", "dim"]]},
-          {"label": "estado", "value": "{ok|yesno:no ar/fora do ar} {error}", "sort": "ok", "narrow": false, "class": [["ok", "ok"], ["!ok", "bad"]]}
+          {"label": "estado", "value": "{state|map:ok=no ar;unstable=instável;down=fora do ar} {error}", "sort": "state", "narrow": false, "class": [["ok", "ok"], ["!ok", "bad"]]},
+          {"label": "tocou", "value": "{uptime}%", "sort": "uptime", "asc": true, "align": "right", "narrow": false, "class": [["true", "dim"]]}
         ],
         "buttons": [
           {"label": "grade", "when": "guide", "open": {"title": "{name}", "widgets": [
