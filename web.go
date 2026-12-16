@@ -25,12 +25,16 @@ var templateFS embed.FS
 type app struct {
 	cfg      config
 	sessions *sessions
+	tv       *iptv
+	notify   *notifier
 	tpl      *template.Template
 }
 
 func newApp(cfg config) *app {
 	tpl := template.Must(template.New("").ParseFS(templateFS, "templates/*.html"))
-	return &app{cfg: cfg, sessions: newSessions(), tpl: tpl}
+	a := &app{cfg: cfg, sessions: newSessions(), tv: newIPTV(cfg), notify: newNotifier(cfg), tpl: tpl}
+	a.tv.tell = func(title, body string) { a.notify.tell(topicTV, title, body) }
+	return a
 }
 
 func (a *app) routes() http.Handler {
@@ -49,6 +53,7 @@ func (a *app) routes() http.Handler {
 	mux.Handle("POST /api/settings", a.api(a.apiSaveSettings))
 	mux.Handle("POST /api/settings/apply", a.api(a.apiApply))
 	mux.Handle("GET /api/tasks", a.api(a.apiTasks))
+	a.tvRoutes(mux)
 	return securityHeaders(mux)
 }
 
@@ -131,6 +136,9 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !checkPassword(a.cfg.hashFile(), r.FormValue("password")) {
 		time.Sleep(time.Second) // slow down guessing
 		log.Printf("login failed from %s", r.Header.Get("X-Forwarded-For"))
+		if r.FormValue("password") != "" {
+			a.notify.failedLogin(r.Header.Get("X-Forwarded-For"))
+		}
 		http.Redirect(w, r, "/login?failed=1&next="+url.QueryEscape(next), http.StatusSeeOther)
 		return
 	}
@@ -244,6 +252,7 @@ func (a *app) apiAddPeer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+" "+err.Error())))
 		return
 	}
+	a.notify.tell(topicAdmin, "Aparelho novo no WireGuard", in.Name+" agora pode entrar na rede do lab.")
 	c, err := a.peerConfig(in.Name)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err)
@@ -265,6 +274,7 @@ func (a *app) apiRemovePeer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+" "+err.Error())))
 		return
 	}
+	a.notify.tell(topicAdmin, "Aparelho removido do WireGuard", in.Name+" não entra mais na rede do lab.")
 	reply(w, map[string]string{"removed": in.Name})
 }
 
@@ -357,14 +367,19 @@ func (a *app) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 		changed = append(changed, k)
 	}
 	sort.Strings(changed)
+	if len(changed) > 0 { // names only: values may be secret
+		a.notify.tell(topicAdmin, "Configuração alterada", strings.Join(changed, ", "))
+	}
 	reply(w, map[string]any{"changed": changed, "count": len(changed)})
 }
 
 func (a *app) apiApply(w http.ResponseWriter, _ *http.Request) {
 	out, err := a.cfg.apply()
 	if err != nil {
+		a.notify.tell(topicAdmin, "Falha ao aplicar a configuração", clip(strings.TrimSpace(err.Error()), 300))
 		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+"\n"+err.Error())))
 		return
 	}
+	a.notify.tell(topicAdmin, "Configuração aplicada", "Os serviços que mudaram foram recriados.")
 	reply(w, map[string]string{"output": out})
 }

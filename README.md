@@ -14,6 +14,20 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
 - **settings**: `~/homelab/.env`. Secret values never leave the box, and only keys already in
   the file can be set. Apply re-creates what changed and re-checks AdGuard.
 - **tasks**: the ztask board, from every computer's store pushed to the box.
+- **tv**: the free-to-air channels of the lab's Jellyfin (`$HOMELAB_DIR/iptv`): what is on now, the
+  schedule, a monitor, and an importer for the public
+  iptv-org catalogue. Everything is taken except the pay-TV restreams listed in
+  `iptv/regras.json`, addresses without HTTPS, and the channels, groups and hosts you block. Addresses on
+  private networks are never followed when testing. The guide is renewed every 12 h.
+  The monitor plays 6 seconds of every channel with the ffmpeg of the `jellyfin` container, as
+  Jellyfin does, and wants image and sound: every 6 h when nobody is watching, or with "testar
+  agora". A channel that fails two tests in a row (one, when asked by hand) gets another address from the
+  catalogue or leaves the TVs, and returns when it plays again.
+- **notifications** through the lab's gopush (skipped without it), one topic per subject: `lab-tv` (what the
+  monitor changed, and the result of the first round and of those asked by hand), `lab-saude` (a service that stopped or keeps restarting, disk, memory, internet, a
+  reboot: told after three minutes, and again when it is over) and `lab-admin` (settings, WireGuard devices,
+  password, failed logins, a new LAB_IP). `labctl invite phone work` prints each device's links (single
+  use, 15 minutes). Keys and state: `$HOMELAB_DIR/notify`, root only. It cannot tell that the box is off.
 - `LAB_IP` is kept equal to the box's LAN address (checked every minute).
 
 ## API
@@ -31,11 +45,21 @@ with the visitor's cookie and Origin (`"session": true` sources), so these check
 | `POST /api/settings` `{values: {KEY: value}, clear: [KEY]}` | `{changed, count}` |
 | `POST /api/settings/apply` | `{output}` |
 | `GET /api/tasks` | `{tasks: [...], stores: [...]}`: open tasks first by status and priority |
+| `GET /api/tv` | `{installed, ok, unstable, down, checked, guideUpdated, monitor, channels: [{id, name, number, group, url, ok, state, uptime, error, now, next}], groups: [{name, count}], blocked: [{kind, value, name}]}` |
+| `GET /api/tv/guide?id=` | `[{start, stop, title, sub, desc}]`, from now on |
+| `GET /api/tv/catalog` | what the last import offers: `{total, groups: [{lang, group, count}]}`; with `?lang=&group=`, those channels |
+| `POST /api/tv/check` `{}` | starts a test of every channel: `{started}`; follow `monitor` in `GET /api/tv` (`{running, done, testing, finished, ok, total, error, changes: [{time, name, what, ok}]}`) |
+| `POST /api/tv/import` `{}` | searches the catalogue: `{added, offered, note}` |
+| `POST /api/tv/guide` `{}` | downloads the guide: `{channels, note}` |
+| `POST /api/tv/add` `{id}` | `{name, note}` |
+| `POST /api/tv/block`, `/api/tv/unblock` `{kind, value}` | kind: `canal` (its id), `grupo` or `host` |
 
 ## Run
 
     go test ./...
     labctl serve     # LISTEN (127.0.0.1:8090), HOMELAB_DIR, WG_DIR, LAB_DOMAIN, ADGUARD_URL, ADMIN_IP_PORT
+    docker exec homelab-labctl-1 labctl invite desktop work phone
+    labctl tv-import # what the tv tab's "buscar no catálogo" does
     labctl passwd    # new password on stdin
 
 It is deployed by the home lab setup in

@@ -6,11 +6,14 @@
 // box's LAN address (checked every minute), so a new DHCP lease after a reboot fixes itself.
 //
 //	labctl serve     run the web UI (default)
+//	labctl tv-import bring the catalogue's channels, as the tv tab's button does
+//	labctl invite    links that let a device read the lab's notifications (notify.go)
 //	labctl passwd    read a new password from stdin and store its hash
 package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -69,13 +72,25 @@ func main() {
 	switch cmd {
 	case "serve":
 		serve(cfg)
+	case "tv-import":
+		out, err := newIPTV(cfg).importAll()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "labctl tv-import:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%d channels added, %d offered %s\n", out["added"], out["offered"], out["note"])
+	case "invite":
+		if err := invites(cfg, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "labctl invite:", err)
+			os.Exit(1)
+		}
 	case "passwd":
 		if err := passwd(cfg); err != nil {
 			fmt.Fprintln(os.Stderr, "labctl passwd:", err)
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd]")
+		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd|tv-import|invite [device...]]")
 		os.Exit(2)
 	}
 }
@@ -93,12 +108,18 @@ func passwd(cfg config) error {
 		return err
 	}
 	fmt.Println("admin password updated; all sessions logged out")
+	if err := newNotifier(cfg).send(topicAdmin, "Senha do painel trocada", "Todas as sessões foram encerradas."); err != nil && !errors.Is(err, errNoGopush) {
+		fmt.Fprintln(os.Stderr, "not notified:", err)
+	}
 	return nil
 }
 
 func serve(cfg config) {
 	app := newApp(cfg)
-	go cfg.watchLabIP(time.Minute)
+	go cfg.watchLabIP(time.Minute, app.notify)
+	go app.watchHealth(time.Minute)
+	go app.tv.watchGuide(12 * time.Hour)
+	go app.tv.watchChannels(6 * time.Hour)
 	srv := &http.Server{
 		Addr:              cfg.listen,
 		Handler:           app.routes(),
