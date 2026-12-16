@@ -25,12 +25,13 @@ var templateFS embed.FS
 type app struct {
 	cfg      config
 	sessions *sessions
+	tv       *iptv
 	tpl      *template.Template
 }
 
 func newApp(cfg config) *app {
 	tpl := template.Must(template.New("").ParseFS(templateFS, "templates/*.html"))
-	return &app{cfg: cfg, sessions: newSessions(), tpl: tpl}
+	return &app{cfg: cfg, sessions: newSessions(), tv: newIPTV(cfg), tpl: tpl}
 }
 
 func (a *app) routes() http.Handler {
@@ -49,6 +50,7 @@ func (a *app) routes() http.Handler {
 	mux.Handle("POST /api/settings", a.api(a.apiSaveSettings))
 	mux.Handle("POST /api/settings/apply", a.api(a.apiApply))
 	mux.Handle("GET /api/tasks", a.api(a.apiTasks))
+	a.tvRoutes(mux)
 	return securityHeaders(mux)
 }
 

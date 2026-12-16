@@ -1,0 +1,72 @@
+{
+  "title": "tv",
+  "order": 55,
+  "sources": {
+    "tv":         {"type": "http", "url": "${LABCTL_URL}/api/tv", "session": true, "every": "1m"},
+    "tv-catalog": {"type": "http", "url": "${LABCTL_URL}/api/tv/catalog", "session": true, "every": "10m"},
+    "tv-guide":   {"type": "http", "url": "${LABCTL_URL}/api/tv/guide", "query": {"id": "{id}"}, "session": true, "every": "5m",
+                   "params": {"id": {"pattern": "^[A-Za-z0-9._@+-]{1,80}$"}}}
+  },
+  "actions": {
+    "tv-check": {"type": "http", "url": "${LABCTL_URL}/api/tv/check", "session": true, "body": {}, "timeout": "10m",
+      "label": "atualizar canais", "confirm": "Testa todos os canais (leva até uns minutos). Os que pararam ganham um endereço novo do catálogo, se houver, ou saem das TVs até voltarem.",
+      "done": "{ok} de {total} canais no ar", "refresh": ["tv"], "show": [{"type": "pre", "value": "{notes|join:\n}"}]},
+    "tv-import": {"type": "http", "url": "${LABCTL_URL}/api/tv/import", "session": true, "body": {}, "timeout": "10m",
+      "label": "buscar no catálogo", "confirm": "Baixa o catálogo público (iptv-org) e testa os canais que vêm dos hosts permitidos. Nada entra na lista sem você adicionar. Pode levar alguns minutos.",
+      "done": "{found} canais novos encontrados", "refresh": ["tv-catalog"]},
+    "tv-guide-update": {"type": "http", "url": "${LABCTL_URL}/api/tv/guide", "session": true, "body": {}, "timeout": "10m",
+      "label": "atualizar programação", "done": "programação de {channels} canais atualizada {note}", "refresh": ["tv", "tv-guide"]},
+    "tv-add": {"type": "http", "url": "${LABCTL_URL}/api/tv/add", "session": true, "body": {"id": "{id}"}, "timeout": "5m",
+      "params": {"id": {"pattern": "^[A-Za-z0-9._@+-]{1,80}$"}},
+      "label": "adicionar", "done": "{name} adicionado {note}", "refresh": ["tv", "tv-catalog"]},
+    "tv-remove": {"type": "http", "url": "${LABCTL_URL}/api/tv/remove", "session": true, "body": {"id": "{id}"}, "timeout": "5m",
+      "params": {"id": {"pattern": "^[A-Za-z0-9._@+-]{1,80}$"}},
+      "label": "remover canal", "confirm": "O canal sai do Jellyfin e das TVs. Para trazer de volta, busque no catálogo.", "danger": true,
+      "done": "{name} removido {note}", "refresh": ["tv"]}
+  },
+  "layout": {"columns": "minmax(0, 1fr)"},
+  "widgets": [
+    {"type": "box", "title": "agora na tv", "color": "green", "source": "tv",
+     "note": "{ok} de {channels|len} no ar",
+     "children": [
+       {"type": "buttons", "items": [
+         {"label": "atualizar canais", "primary": true, "action": "tv-check"},
+         {"label": "atualizar programação", "action": "tv-guide-update"}]},
+       {"type": "text", "dim": true, "text": "canais testados: {checked|datetime|or:ainda não} · programação de: {guideUpdated|datetime|or:ainda não} (renovada sozinha a cada 12 h)"},
+       {"type": "table", "class": "spaced", "rows": "channels", "key": "{id}", "sort": "number", "desc": false, "filter": true, "empty": "nenhum canal: o Jellyfin está instalado?",
+        "columns": [
+          {"label": "nº", "value": "{number}", "sort": "number", "asc": true, "align": "right", "narrow": false, "class": [["true", "dim"]]},
+          {"label": "canal", "value": "{name}", "sort": "name", "asc": true, "class": [["ok", "strong"], ["!ok", "bad"]]},
+          {"label": "agora", "value": "{now.title|or:—|clip:36}"},
+          {"label": "até", "value": "{now.stop|time|slice:0:5}", "narrow": false, "class": [["true", "dim"]]},
+          {"label": "a seguir", "value": "{next.title|clip:36}", "narrow": false, "class": [["true", "dim"]]},
+          {"label": "grupo", "value": "{group}", "sort": "group", "asc": true, "narrow": false, "class": [["true", "dim"]]},
+          {"label": "estado", "value": "{ok|yesno:no ar/fora do ar} {error}", "sort": "ok", "narrow": false, "class": [["ok", "ok"], ["!ok", "bad"]]}
+        ],
+        "buttons": [
+          {"label": "grade", "when": "guide", "open": {"title": "{name}", "widgets": [
+            {"type": "table", "source": "tv-guide", "params": {"id": "{id}"}, "rows": ".", "key": "{start}", "sort": "start", "desc": false, "empty": "sem programação",
+             "columns": [
+               {"label": "começa", "value": "{start|datetime}", "sort": "start", "asc": true, "class": [["true", "dim"]]},
+               {"label": "programa", "value": "{title}", "class": [["true", "strong"]]},
+               {"label": "sobre", "value": "{sub|or:@desc|clip:120}", "narrow": false, "grow": true, "class": [["true", "dim"]]}]}]}},
+          {"label": "remover", "danger": true, "action": "tv-remove", "params": {"id": "{id}"}}
+        ]}
+     ]},
+    {"type": "box", "title": "importar canais", "color": "mauve", "source": "tv-catalog",
+     "note": "{.|len} disponíveis",
+     "children": [
+       {"type": "buttons", "items": [{"label": "buscar no catálogo", "action": "tv-import"}]},
+       {"type": "text", "dim": true, "text": "Só canais que tocam e vêm, por HTTPS, dos hosts permitidos em iptv/regras.json."},
+       {"type": "table", "class": "spaced", "rows": ".", "key": "{id}", "sort": "name", "desc": false, "filter": true, "empty": "nada por aqui: busque no catálogo",
+        "columns": [
+          {"label": "canal", "value": "{name}", "sort": "name", "asc": true, "class": [["true", "strong"]]},
+          {"label": "país", "value": "{country}", "sort": "country", "asc": true},
+          {"label": "grupo", "value": "{group}", "sort": "group", "asc": true, "narrow": false},
+          {"label": "qualidade", "value": "{quality|or:—}", "class": [["true", "dim"]]},
+          {"label": "endereço", "value": "{url|clip:70}", "narrow": false, "grow": true, "class": [["true", "dim"]]}
+        ],
+        "buttons": [{"label": "adicionar", "action": "tv-add", "params": {"id": "{id}"}}]}
+     ]}
+  ]
+}

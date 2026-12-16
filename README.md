@@ -14,6 +14,10 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
 - **settings**: `~/homelab/.env`. Secret values never leave the box, and only keys already in
   the file can be set. Apply re-creates what changed and re-checks AdGuard.
 - **tasks**: the ztask board, from every computer's store pushed to the box.
+- **tv**: the free-to-air channels of the lab's Jellyfin (`$HOMELAB_DIR/iptv`): what is on now, the
+  schedule, a check that repairs or hides channels that stopped, and an importer for the public
+  iptv-org catalogue. Only HTTPS streams on the hosts of `iptv/regras.json` are accepted, and
+  addresses on private networks are never followed. The guide is renewed every 12 h.
 - `LAB_IP` is kept equal to the box's LAN address (checked every minute).
 
 ## API
@@ -31,6 +35,13 @@ with the visitor's cookie and Origin (`"session": true` sources), so these check
 | `POST /api/settings` `{values: {KEY: value}, clear: [KEY]}` | `{changed, count}` |
 | `POST /api/settings/apply` | `{output}` |
 | `GET /api/tasks` | `{tasks: [...], stores: [...]}`: open tasks first by status and priority |
+| `GET /api/tv` | `{installed, ok, checked, guideUpdated, channels: [{id, name, number, group, url, ok, error, now, next}]}` |
+| `GET /api/tv/guide?id=` | `[{start, stop, title, sub, desc}]`, from now on |
+| `GET /api/tv/catalog` | what the last import found |
+| `POST /api/tv/check` `{}` | tests every channel: `{ok, total, notes}` |
+| `POST /api/tv/import` `{}` | searches the catalogue: `{found}` |
+| `POST /api/tv/guide` `{}` | downloads the guide: `{channels, note}` |
+| `POST /api/tv/add`, `/api/tv/remove` `{id}` | `{name, note}` |
 
 ## Run
 
