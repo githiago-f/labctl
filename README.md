@@ -23,6 +23,9 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
   Jellyfin does, and wants image and sound: every 6 h when nobody is watching, or with "testar
   agora". A channel that fails two tests in a row (one, when asked by hand) gets another address from the
   catalogue or leaves the TVs, and returns when it plays again.
+  Pluto TV's channels reach Jellyfin through `labctl tv-clean` (`TV_CLEAN_URL`): their ad breaks change the
+  stream ids and restart the clock, which left the TV stopped. It joins image and sound into one
+  stream with a steady clock, without converting anything; the breaks play like the rest.
 - **notifications** through the lab's gopush (skipped without it), one topic per subject: `lab-tv` (what the
   monitor changed, and the result of the first round and of those asked by hand), `lab-saude` (a service that stopped or keeps restarting, disk, memory, internet, a
   reboot: told after three minutes, and again when it is over) and `lab-admin` (settings, WireGuard devices,
@@ -59,6 +62,7 @@ with the visitor's cookie and Origin (`"session": true` sources), so these check
     go test ./...
     labctl serve     # LISTEN (127.0.0.1:8090), HOMELAB_DIR, WG_DIR, LAB_DOMAIN, ADGUARD_URL, ADMIN_IP_PORT
     docker exec homelab-labctl-1 labctl invite desktop work phone
+    labctl tv-clean  # LISTEN (:8097): Pluto TV's channels for Jellyfin, in their own container
     labctl tv-import # what the tv tab's "buscar no catálogo" does
     labctl passwd    # new password on stdin
 

@@ -117,6 +117,7 @@ type iptv struct {
 	ready   func() error            // whether decode can work now (Jellyfin is running)
 	mon     tvProgress
 	tell    func(title, body string) // notifies
+	cleaner string                   // tv-clean's address for Jellyfin, or ""
 }
 
 var errBusy = errors.New("já há uma atualização de canais em andamento")
@@ -126,12 +127,13 @@ func newIPTV(c config) *iptv {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext, tr.Proxy = dialer.DialContext, nil
 	return &iptv{
-		decode: c.jellyfinPlays,
-		ready:  c.jellyfinReady,
-		tell:   func(string, string) {},
-		dir:    filepath.Join(c.homelab, "iptv"),
-		web:    &http.Client{Timeout: 2 * time.Minute, Transport: tr, CheckRedirect: httpsOnly},
-		play:   &http.Client{Timeout: 20 * time.Second, Transport: tr, CheckRedirect: httpsOnly},
+		cleaner: env("TV_CLEAN_URL", ""),
+		decode:  c.jellyfinPlays,
+		ready:   c.jellyfinReady,
+		tell:    func(string, string) {},
+		dir:     filepath.Join(c.homelab, "iptv"),
+		web:     &http.Client{Timeout: 2 * time.Minute, Transport: tr, CheckRedirect: httpsOnly},
+		play:    &http.Client{Timeout: 20 * time.Second, Transport: tr, CheckRedirect: httpsOnly},
 		refresh: func() (string, error) {
 			return run(4*time.Minute, []string{"HOMELAB_DIR=" + c.homelab}, "bash", filepath.Join(c.homelab, "bootstrap-jellyfin.sh"))
 		},
@@ -242,7 +244,16 @@ func (t *iptv) save(list []tvChannel) error {
 	if err := t.writeJSON("canais.json", list); err != nil {
 		return err
 	}
-	return t.write("canais.m3u", []byte(formatM3U(r.visible(list))))
+	return t.write("canais.m3u", []byte(t.playlist(r, list)))
+}
+
+// playlist is canais.m3u: Pluto's channels go through tv-clean (tvclean.go) when there is one.
+func (t *iptv) playlist(r tvRules, list []tvChannel) string {
+	list = r.visible(list)
+	for i := range list {
+		list[i].URL = cleaned(t.cleaner, list[i].URL)
+	}
+	return formatM3U(list)
 }
 
 var m3uAttr = regexp.MustCompile(`([a-z-]+)="([^"]*)"`)

@@ -6,6 +6,7 @@
 // box's LAN address (checked every minute), so a new DHCP lease after a reboot fixes itself.
 //
 //	labctl serve     run the web UI (default)
+//	labctl tv-clean  serve Pluto TV's channels without the jumps of their ad breaks (tvclean.go)
 //	labctl tv-import bring the catalogue's channels, as the tv tab's button does
 //	labctl invite    links that let a device read the lab's notifications (notify.go)
 //	labctl passwd    read a new password from stdin and store its hash
@@ -72,6 +73,8 @@ func main() {
 	switch cmd {
 	case "serve":
 		serve(cfg)
+	case "tv-clean":
+		serveClean(env("LISTEN", ":8097"))
 	case "tv-import":
 		out, err := newIPTV(cfg).importAll()
 		if err != nil {
@@ -90,7 +93,7 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd|tv-import|invite [device...]]")
+		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd|tv-clean|tv-import|invite [device...]]")
 		os.Exit(2)
 	}
 }
@@ -118,6 +121,7 @@ func serve(cfg config) {
 	app := newApp(cfg)
 	go cfg.watchLabIP(time.Minute, app.notify)
 	go app.watchHealth(time.Minute)
+	go app.tv.syncList()
 	go app.tv.watchGuide(12 * time.Hour)
 	go app.tv.watchChannels(6 * time.Hour)
 	srv := &http.Server{
