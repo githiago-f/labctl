@@ -1,0 +1,50 @@
+{
+  "title": "Aspirador",
+  "text": "o servidor do robô (vars.URL, sem barra no fim)",
+  "enabled": false,
+  "vars": {"URL": ""},
+
+  "series": {
+    "aspirador.fase":    {"label": "fase"},
+    "aspirador.bateria": {"label": "bateria", "unit": "V"},
+    "aspirador.limpo":   {"label": "limpo", "unit": "%"},
+    "aspirador.minutos": {"label": "minutos", "unit": "min"},
+    "aspirador.online":  {"label": "robô", "names": {"0": "sem resposta", "1": "ligado"}}
+  },
+
+  "sources": {
+    "aspirador": {"type": "http", "url": "${URL}/api/status", "every": "5s", "cache": "2s", "timeout": "5s"}
+  },
+  "actions": {
+    "aspirador-ordem": {"type": "http", "url": "${URL}/api/order", "headers": {"Origin": "${URL}"}, "body": {"order": "{ordem}"},
+      "params": {"ordem": {"enum": ["mapear", "limpar", "casa", "parar"]}},
+      "label": "aspirador", "done": "ordem enviada", "refresh": ["aspirador"]}
+  },
+
+  "poll": [
+    {"source": "aspirador", "every": "30s", "series": [
+      {"name": "aspirador.fase", "path": "phase"},
+      {"name": "aspirador.bateria", "path": "robot.battery"},
+      {"name": "aspirador.limpo", "path": "done", "of": "floor", "scale": 100},
+      {"name": "aspirador.minutos", "path": "minutes"},
+      {"name": "aspirador.online", "path": "robot.online"}]}
+  ],
+
+  "cards": [
+    {"id": "controle", "title": "aspirador", "type": "widgets", "w": 2, "color": "teal", "source": "aspirador", "widgets": [
+      {"type": "lines", "items": [
+        {"label": "fase", "value": "{phase}{doing|prefix: · }", "class": [["phase == limpando", "ok"], ["phase == mapeando", "ok"]]},
+        {"label": "robô", "value": "{robot.online|yesno:ligado/sem resposta}", "class": [["robot.online", "ok"], ["!robot.online", "bad"]]},
+        {"label": "bateria", "value": "{robot.battery|fixed:1|suffix: V}", "when": "robot.battery"},
+        {"label": "limpo", "value": "{done|pctof:floor}", "when": "floor"},
+        {"label": "tempo", "value": "{minutes|round} min"}]},
+      {"type": "text", "text": "O servidor do robô está sem o broker MQTT.", "class": "warn", "when": "!broker"},
+      {"type": "buttons", "items": [
+        {"label": "limpar", "primary": true, "action": "aspirador-ordem", "params": {"ordem": "limpar"}, "when": "mapped"},
+        {"label": "conhecer o lugar", "action": "aspirador-ordem", "params": {"ordem": "mapear"}, "confirm": "O robô anda pela casa sem limpar e refaz o mapa."},
+        {"label": "voltar à base", "action": "aspirador-ordem", "params": {"ordem": "casa"}},
+        {"label": "parar", "danger": true, "action": "aspirador-ordem", "params": {"ordem": "parar"}}]}]},
+    {"id": "fases", "title": "o que ele fez", "type": "timeline", "w": 2, "range": "24h", "series": [{"id": "aspirador.fase"}, {"id": "aspirador.online"}]},
+    {"id": "bateria", "title": "bateria do aspirador", "type": "line", "w": 2, "range": "24h", "series": [{"id": "aspirador.bateria"}]}
+  ]
+}
