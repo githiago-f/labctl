@@ -83,12 +83,12 @@ func fakeGopush(t *testing.T) (*notifier, func() []string) {
 
 func TestNotify(t *testing.T) {
 	n, got := fakeGopush(t)
-	if err := n.send(topicTV, "TV", "a\nb"); err != nil {
+	if err := n.send(topicTV, message{Title: "TV", Body: "a\nb", Thread: "canais"}); err != nil {
 		t.Fatal(err)
 	}
 	n.failedLogin("192.168.0.50")
 	n.failedLogin("192.168.0.50")
-	if s := got(); len(s) != 2 || s[0] != `lab-tv {"body":"a\nb","title":"TV"}` || !strings.Contains(s[1], "192.168.0.50") {
+	if s := got(); len(s) != 2 || s[0] != `lab-tv {"title":"TV","body":"a\nb","thread":"canais"}` || !strings.Contains(s[1], "192.168.0.50") {
 		t.Fatalf("%q", s)
 	}
 	if fi, err := os.Stat(filepath.Join(n.dir, "topics", "lab-tv.json")); err != nil || fi.Mode().Perm() != 0o600 {
@@ -103,7 +103,7 @@ func TestNotify(t *testing.T) {
 	if !ok || err != nil || !strings.Contains(string(b), `"access_code":"CODE"`) || !strings.Contains(string(b), `"topic_id":"lab-saude"`) {
 		t.Fatalf("%s %s", link, b)
 	}
-	if err := newNotifier(config{homelab: t.TempDir()}).send(topicTV, "", ""); !errors.Is(err, errNoGopush) {
+	if err := newNotifier(config{homelab: t.TempDir()}).send(topicTV, message{}); !errors.Is(err, errNoGopush) {
 		t.Fatalf("a lab without gopush: %v", err)
 	}
 }

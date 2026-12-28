@@ -113,7 +113,7 @@ func passwd(cfg config) error {
 		return err
 	}
 	fmt.Println("admin password updated; all sessions logged out")
-	if err := newNotifier(cfg).send(topicAdmin, "Senha do painel trocada", "Todas as sessões foram encerradas."); err != nil && !errors.Is(err, errNoGopush) {
+	if err := newNotifier(cfg).send(topicAdmin, message{Title: "Senha do painel trocada", Body: "Todas as sessões foram encerradas.", Thread: "senha", Alert: true}); err != nil && !errors.Is(err, errNoGopush) {
 		fmt.Fprintln(os.Stderr, "not notified:", err)
 	}
 	return nil

@@ -128,7 +128,7 @@ func (c config) watchLabIP(every time.Duration, n *notifier) {
 			log.Printf("LAB_IP sync: %v", err)
 		}
 		if changed {
-			n.tell(topicAdmin, "A caixa mudou de endereço", "Agora é "+lanIP()+". Abra o gopush por https://"+lanIP()+".")
+			n.tell(topicAdmin, message{Title: "A caixa mudou de endereço", Body: "Agora é " + lanIP() + ". Abra o gopush por https://" + lanIP() + ".", Thread: "endereço", Alert: true})
 		}
 		time.Sleep(every)
 	}

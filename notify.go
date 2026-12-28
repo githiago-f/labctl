@@ -176,7 +176,16 @@ func (n *notifier) save(name string, v any) error {
 	return os.Rename(path+".tmp", path)
 }
 
-func (n *notifier) send(topic, title, body string) error {
+// message is what the phone shows. Messages of a topic with the same thread are one
+// notification there, updated in place; Alert makes a sound even then (gopush's README, "Messages").
+type message struct {
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	Thread string `json:"thread,omitempty"`
+	Alert  bool   `json:"alert,omitempty"`
+}
+
+func (n *notifier) send(topic string, m message) error {
 	k, err := n.keys(topic)
 	if err != nil {
 		return err
@@ -193,7 +202,7 @@ func (n *notifier) send(topic, title, body string) error {
 	if err != nil {
 		return err
 	}
-	text, err := json.Marshal(map[string]string{"title": title, "body": body})
+	text, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
@@ -203,11 +212,11 @@ func (n *notifier) send(topic, title, body string) error {
 }
 
 // tell sends in the background: nothing on the page waits for a notification or fails with it.
-func (n *notifier) tell(topic, title, body string) {
+func (n *notifier) tell(topic string, m message) {
 	go func() {
 		var err error
 		for range 3 {
-			if err = n.send(topic, title, body); err == nil || errors.Is(err, errNoGopush) {
+			if err = n.send(topic, m); err == nil || errors.Is(err, errNoGopush) {
 				return
 			}
 			time.Sleep(n.wait)
@@ -224,7 +233,7 @@ func (n *notifier) failedLogin(from string) {
 		return
 	}
 	n.lastLogin = time.Now()
-	n.tell(topicAdmin, "Senha errada no painel", "Tentativa de entrar vinda de "+clip(from, 60))
+	n.tell(topicAdmin, message{Title: "Senha errada no painel", Body: "Tentativa de entrar vinda de " + clip(from, 60), Thread: "login", Alert: true})
 }
 
 func clip(s string, n int) string {

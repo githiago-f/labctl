@@ -116,8 +116,8 @@ type iptv struct {
 	decode  func(addr string) error // plays a stream with Jellyfin's own ffmpeg
 	ready   func() error            // whether decode can work now (Jellyfin is running)
 	mon     tvProgress
-	tell    func(title, body string) // notifies
-	cleaner string                   // tv-clean's address for Jellyfin, or ""
+	tell    func(message) // notifies
+	cleaner string        // tv-clean's address for Jellyfin, or ""
 }
 
 var errBusy = errors.New("já há uma atualização de canais em andamento")
@@ -130,7 +130,7 @@ func newIPTV(c config) *iptv {
 		cleaner: env("TV_CLEAN_URL", ""),
 		decode:  c.jellyfinPlays,
 		ready:   c.jellyfinReady,
-		tell:    func(string, string) {},
+		tell:    func(message) {},
 		dir:     filepath.Join(c.homelab, "iptv"),
 		web:     &http.Client{Timeout: 2 * time.Minute, Transport: tr, CheckRedirect: httpsOnly},
 		play:    &http.Client{Timeout: 20 * time.Second, Transport: tr, CheckRedirect: httpsOnly},
@@ -637,7 +637,7 @@ func (t *iptv) importAll() (map[string]any, error) {
 			log.Printf("iptv: %v", err)
 		}
 		note = t.tellJellyfin()
-		t.tell("Canais novos na TV", fmt.Sprintf("%d canais do catálogo entraram na lista.", added))
+		t.tell(message{Title: "Canais novos na TV", Body: fmt.Sprintf("%d canais do catálogo entraram na lista.", added), Thread: "novos"})
 	}
 	return map[string]any{"added": added, "offered": offered, "note": note}, nil
 }

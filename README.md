@@ -13,7 +13,11 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
 - **devices**: WireGuard peers (`wg-peer`), with QR codes and config files.
 - **settings**: `~/homelab/.env`. Secret values never leave the box, and only keys already in
   the file can be set. Apply re-creates what changed and re-checks AdGuard.
-- **tasks**: the ztask board, from every computer's store pushed to the box.
+- **tasks**: the ztask board, from every computer's store pushed to the box: what is going on, the
+  queue, and what was done in the last 7 days. "abrir" shows a task and changes it (status, priority,
+  title, next step, notes, decisions). The box never writes to a store: the change waits in
+  `refs/ztask/inbox` of the store's bare repo (⏳) until that computer's ztask applies it, within a minute when
+  it is on. Turn it on there, once: `ztask config set inbox lab` (see [tasks_orders.go](tasks_orders.go)).
 - **tv**: the free-to-air channels of the lab's Jellyfin (`$HOMELAB_DIR/iptv`): what is on now, the
   schedule, a monitor, and an importer for the public
   iptv-org catalogue. Everything is taken except the pay-TV restreams listed in
@@ -30,7 +34,7 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
   monitor changed, and the result of the first round and of those asked by hand), `lab-saude` (a service that stopped or keeps restarting, disk, memory, internet, a
   reboot: told after three minutes, and again when it is over) and `lab-admin` (settings, WireGuard devices,
   password, failed logins, a new LAB_IP). `labctl invite phone work` prints each device's links (single
-  use, 15 minutes). Keys and state: `$HOMELAB_DIR/notify`, root only. It cannot tell that the box is off.
+  use, 15 minutes). Messages about the same thing update one notification. Keys and state: `$HOMELAB_DIR/notify`, root only. It cannot tell that the box is off.
 - **sleep**: services that are seldom used stop after a while without requests and start again at the
   next one (`SLEEP`, see [sleep.go](sleep.go)). In the lab: Jellyfin with tv-clean, and gopush. A sleeping service is not a
   health problem; one that cannot wake is.
@@ -66,7 +70,8 @@ with the visitor's cookie and Origin (`"session": true` sources), so these check
 | `GET /api/settings` | `[{key, value, secret, set, readonly}]` (secrets have no value) |
 | `POST /api/settings` `{values: {KEY: value}, clear: [KEY]}` | `{changed, count}` |
 | `POST /api/settings/apply` | `{output}` |
-| `GET /api/tasks` | `{tasks: [...], stores: [...]}`: open tasks first by status and priority |
+| `GET /api/tasks` | `{tasks: [...], stores: [...], refused: [{store, task, why, ts}]}`: open tasks first by status and priority; `waiting` ones have changes their computer did not apply yet |
+| `POST /api/tasks` `{store, id, status, priority, title, note, decision, plan}` | changes a task (any of the last six); without `id`, `{store, project, title, status, priority}` creates one |
 | `GET /api/tv` | `{installed, ok, unstable, down, checked, guideUpdated, monitor, channels: [{id, name, number, group, url, ok, state, uptime, error, now, next}], groups: [{name, count}], blocked: [{kind, value, name}]}` |
 | `GET /api/tv/guide?id=` | `[{start, stop, title, sub, desc}]`, from now on |
 | `GET /api/tv/catalog` | what the last import offers: `{total, groups: [{lang, group, count}]}`; with `?lang=&group=`, those channels |

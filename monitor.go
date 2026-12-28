@@ -215,7 +215,7 @@ func (t *iptv) round(strikes int) {
 	if err != nil {
 		m.Error = err.Error()
 		if !failedBefore { // it tries again every hour: once is enough
-			t.tell("Canais não testados", m.Error)
+			t.tell(message{Title: "Canais não testados", Body: m.Error, Thread: "canais"})
 		}
 		log.Printf("iptv: channels not tested: %v", err)
 	} else {
@@ -228,7 +228,7 @@ func (t *iptv) round(strikes int) {
 		}
 		if asked || len(changes) > 0 { // a routine round where nothing changed says nothing
 			title, text := t.summary(ok, total, changes)
-			t.tell(title, text)
+			t.tell(message{Title: title, Body: text, Thread: "canais"})
 		}
 	}
 	if err := t.writeJSON("monitor.json", m); err != nil {

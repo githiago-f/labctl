@@ -1,23 +1,137 @@
 {
   "title": "tasks",
   "order": 60,
+  "actions": {
+    "task-status": {"type": "http", "url": "${LABCTL_URL}/api/tasks", "session": true, "body": {"store": "{store}", "id": "{id}", "status": "{status}"},
+      "params": {"store": {"pattern": "^[a-z0-9_-]{1,32}$"}, "id": {"pattern": "^T-[0-9]{1,9}$"}, "status": {"enum": ["in_progress", "planned", "todo", "blocked", "done", "cancelled"]}},
+      "label": "mudar status", "done": "{id}: pedido enviado ao {store}", "refresh": ["tasks"]},
+    "task-priority": {"type": "http", "url": "${LABCTL_URL}/api/tasks", "session": true, "body": {"store": "{store}", "id": "{id}", "priority": "{priority}"},
+      "params": {"store": {"pattern": "^[a-z0-9_-]{1,32}$"}, "id": {"pattern": "^T-[0-9]{1,9}$"}, "priority": {"enum": ["critical", "high", "medium", "low"], "label": "prioridade"}},
+      "label": "prioridade", "done": "{id}: pedido enviado ao {store}", "refresh": ["tasks"]},
+    "task-decision": {"type": "http", "url": "${LABCTL_URL}/api/tasks", "session": true, "body": {"store": "{store}", "id": "{id}", "decision": "{text}"},
+      "params": {"store": {"pattern": "^[a-z0-9_-]{1,32}$"}, "id": {"pattern": "^T-[0-9]{1,9}$"}, "text": {"pattern": "^[^\\r\\n]{1,1000}$", "label": "o que ficou decidido, onde vale e por quê (os agentes passam a seguir)"}},
+      "label": "registrar decisão", "done": "{id}: decisão enviada ao {store}", "refresh": ["tasks"]},
+    "task-note": {"type": "http", "url": "${LABCTL_URL}/api/tasks", "session": true, "body": {"store": "{store}", "id": "{id}", "note": "{text}"},
+      "params": {"store": {"pattern": "^[a-z0-9_-]{1,32}$"}, "id": {"pattern": "^T-[0-9]{1,9}$"}, "text": {"pattern": "^[^\\r\\n]{1,1000}$", "label": "nota"}},
+      "label": "anotar", "done": "{id}: nota enviada ao {store}", "refresh": ["tasks"]},
+    "task-plan": {"type": "http", "url": "${LABCTL_URL}/api/tasks", "session": true, "body": {"store": "{store}", "id": "{id}", "plan": "{text}"},
+      "params": {"store": {"pattern": "^[a-z0-9_-]{1,32}$"}, "id": {"pattern": "^T-[0-9]{1,9}$"}, "text": {"pattern": "^[^\\r\\n]{1,1000}$", "label": "próximo passo"}},
+      "label": "próximo passo", "done": "{id}: próximo passo enviado ao {store}", "refresh": ["tasks"]},
+    "task-title": {"type": "http", "url": "${LABCTL_URL}/api/tasks", "session": true, "body": {"store": "{store}", "id": "{id}", "title": "{text}"},
+      "params": {"store": {"pattern": "^[a-z0-9_-]{1,32}$"}, "id": {"pattern": "^T-[0-9]{1,9}$"}, "text": {"pattern": "^[^\\r\\n]{1,200}$", "label": "título"}},
+      "label": "renomear", "done": "{id}: título enviado ao {store}", "refresh": ["tasks"]},
+    "task-new": {"type": "http", "url": "${LABCTL_URL}/api/tasks", "session": true, "body": {"store": "{store}", "project": "{project}", "title": "{text}", "status": "planned", "priority": "{priority}"},
+      "params": {"store": {"pattern": "^[a-z0-9_-]{1,32}$"}, "project": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "label": "projeto (a pasta do repositório)"},
+        "text": {"pattern": "^[^\\r\\n]{1,200}$", "label": "título"}, "priority": {"enum": ["medium", "critical", "high", "low"], "label": "prioridade"}},
+      "label": "nova task", "done": "enviada ao {store}", "refresh": ["tasks"]}
+  },
+  "layout": {"columns": "minmax(0, 1fr)"},
   "widgets": [
-    {"type": "cards", "source": "tasks", "rows": "tasks", "key": "{store}/{id}",
-     "title": "{title}",
-     "color": {"field": "status", "map": {"todo": "yellow", "planned": "sky", "in_progress": "green", "blocked": "red", "done": "text", "cancelled": "o2"}},
-     "class": [["closed", "closed"], ["status == cancelled", "cancelled"]],
-     "meta": ["{id}", "{project}"], "tags": ["{store}", "{priority}", "{status}"],
-     "body": "{description|clip:280}",
-     "sections": [
-       {"label": "decisões", "list": "decisions"},
-       {"label": "próximo passo", "text": "{plan}", "when": "!closed"},
-       {"label": "última nota", "text": "{lastNote}", "when": "closed"}
-     ],
-     "footer": "{tags|join: #|prefix:#}", "right": "{updated|datetime}",
-     "filters": [
-       {"field": "closed", "options": [{"label": "abertas", "value": false}, {"label": "✔ feito", "value": true}]},
-       {"field": "store", "all": "todos"}
-     ],
-     "empty": "Nothing here. A computer shows up once it runs  ztask-sync --setup <name> <user>@<box>  (see the README)."}
+    {"type": "box", "title": "não aplicado", "color": "red", "source": "tasks", "when": "refused|len",
+     "children": [
+       {"type": "lines", "rows": "refused", "label": "{task} · {store} · {ts|datetime}", "value": "{why}"}
+     ]},
+    {"type": "box", "title": "agora", "color": "green", "source": "tasks",
+     "note": "{tasks|where:status == in_progress|len} ativas · {tasks|where:status == blocked|len} bloqueadas",
+     "children": [
+       {"type": "table", "id": "tasks-now", "class": "spaced", "rows": "tasks|where:group == now", "key": "{store}/{id}", "sort": "active", "desc": true, "empty": "nada em andamento",
+        "columns": [
+          {"label": "task", "value": "{id}", "narrow": false, "class": [["true", "dim"]]},
+          {"label": "título", "value": "{waiting|yesno:⏳ /}{title}", "sort": "title", "asc": true, "grow": true, "narrow": true, "title": "{title}", "class": [["status == blocked", "bad"], ["true", "strong"]]},
+          {"label": "projeto", "value": "{project}", "sort": "project", "asc": true, "narrow": false},
+          {"label": "onde", "value": "{store}", "sort": "store", "asc": true, "narrow": false, "class": [["true", "dim"]]},
+          {"label": "mexida", "value": "{active|ago}", "sort": "active", "class": [["true", "dim"]]}
+        ],
+        "buttons": [
+          {"label": "abrir", "open": {"title": "{id} · {title}", "widgets": [
+            {"type": "fields", "items": [
+              {"label": "status", "value": "{status|map:in_progress=em andamento;blocked=bloqueada;planned=planejada;todo=a fazer;done=feita;cancelled=cancelada}{waiting|yesno: (esperando o computador aplicar)/}"},
+              {"label": "projeto", "value": "{project} · {store}"},
+              {"label": "prioridade", "value": "{priority|map:critical=crítica;high=alta;medium=média;low=baixa}"},
+              {"label": "próximo passo", "value": "{plan}", "when": "!closed"},
+              {"label": "última nota", "value": "{lastNote}"},
+              {"label": "decisões", "value": "{decisions|join:\n}"},
+              {"label": "descrição", "value": "{description|clip:1200}"},
+              {"label": "tags", "value": "{tags|join: · }"}]},
+            {"type": "buttons", "items": [
+              {"label": "começar", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "in_progress"}, "when": "group == next && id != nova"},
+              {"label": "concluir", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "done"}, "when": "!closed && id != nova"},
+              {"label": "voltar para a fila", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "planned"}, "when": "group != next && id != nova"},
+              {"label": "cancelar", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "cancelled"}, "when": "!closed && id != nova", "danger": true, "confirm": "A task sai da fila; o histórico fica."},
+              {"label": "decidir…", "action": "task-decision", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"},
+              {"label": "anotar…", "action": "task-note", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"},
+              {"label": "próximo passo…", "action": "task-plan", "params": {"store": "{store}", "id": "{id}"}, "when": "!closed && id != nova"},
+              {"label": "prioridade…", "action": "task-priority", "params": {"store": "{store}", "id": "{id}"}, "when": "!closed && id != nova"},
+              {"label": "renomear…", "action": "task-title", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"}]}]}}
+        ]}
+     ]},
+    {"type": "box", "title": "fila", "color": "sky", "source": "tasks",
+     "note": "{tasks|where:group == next && !auto|len} para fazer",
+     "children": [
+       {"type": "repeat", "rows": "stores", "key": "{.}", "children": [{"type": "button", "label": "nova task no {.}", "action": "task-new", "params": {"store": "{.}"}}]},
+       {"type": "table", "id": "tasks-next", "class": "spaced", "rows": "tasks|where:group == next", "key": "{store}/{id}", "sort": "rank", "desc": false, "filter": true, "empty": "fila vazia",
+        "toggles": [{"label": "sem commit", "hide": "auto"}],
+        "columns": [
+          {"label": "task", "value": "{id}", "narrow": false, "class": [["true", "dim"]]},
+          {"label": "título", "value": "{waiting|yesno:⏳ /}{title}", "sort": "title", "asc": true, "grow": true, "narrow": true, "title": "{title}", "class": [["true", "strong"]]},
+          {"label": "prioridade", "value": "{priority|map:critical=crítica;high=alta;medium=média;low=baixa}", "sort": "rank", "asc": true, "narrow": false, "class": [["priority == critical", "bad"]]},
+          {"label": "projeto", "value": "{project}", "sort": "project", "asc": true, "narrow": false},
+          {"label": "onde", "value": "{store}", "sort": "store", "asc": true, "narrow": false, "class": [["true", "dim"]]}
+        ],
+        "buttons": [
+          {"label": "abrir", "open": {"title": "{id} · {title}", "widgets": [
+            {"type": "fields", "items": [
+              {"label": "status", "value": "{status|map:in_progress=em andamento;blocked=bloqueada;planned=planejada;todo=a fazer;done=feita;cancelled=cancelada}{waiting|yesno: (esperando o computador aplicar)/}"},
+              {"label": "projeto", "value": "{project} · {store}"},
+              {"label": "prioridade", "value": "{priority|map:critical=crítica;high=alta;medium=média;low=baixa}"},
+              {"label": "próximo passo", "value": "{plan}", "when": "!closed"},
+              {"label": "última nota", "value": "{lastNote}"},
+              {"label": "decisões", "value": "{decisions|join:\n}"},
+              {"label": "descrição", "value": "{description|clip:1200}"},
+              {"label": "tags", "value": "{tags|join: · }"}]},
+            {"type": "buttons", "items": [
+              {"label": "começar", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "in_progress"}, "when": "group == next && id != nova"},
+              {"label": "concluir", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "done"}, "when": "!closed && id != nova"},
+              {"label": "voltar para a fila", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "planned"}, "when": "group != next && id != nova"},
+              {"label": "cancelar", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "cancelled"}, "when": "!closed && id != nova", "danger": true, "confirm": "A task sai da fila; o histórico fica."},
+              {"label": "decidir…", "action": "task-decision", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"},
+              {"label": "anotar…", "action": "task-note", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"},
+              {"label": "próximo passo…", "action": "task-plan", "params": {"store": "{store}", "id": "{id}"}, "when": "!closed && id != nova"},
+              {"label": "prioridade…", "action": "task-priority", "params": {"store": "{store}", "id": "{id}"}, "when": "!closed && id != nova"},
+              {"label": "renomear…", "action": "task-title", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"}]}]}}
+        ]}
+     ]},
+    {"type": "box", "title": "feito", "color": "s2", "source": "tasks",
+     "note": "{tasks|where:group == done && !old && !auto|len} nos últimos 7 dias",
+     "children": [
+       {"type": "table", "id": "tasks-done", "class": "spaced", "rows": "tasks|where:group == done", "key": "{store}/{id}", "sort": "updated", "desc": true, "filter": true, "height": 320, "empty": "nada concluído nos últimos 7 dias",
+        "toggles": [{"label": "mais antigas", "hide": "old"}, {"label": "sem commit", "hide": "auto"}],
+        "columns": [
+          {"label": "task", "value": "{id}", "narrow": false, "class": [["true", "dim"]]},
+          {"label": "título", "value": "{waiting|yesno:⏳ /}{title}", "sort": "title", "asc": true, "grow": true, "narrow": true, "title": "{title}", "class": [["status == cancelled", "dim"]]},
+          {"label": "projeto", "value": "{project}", "sort": "project", "asc": true, "narrow": false},
+          {"label": "quando", "value": "{updated|ago}", "sort": "updated", "class": [["true", "dim"]]}
+        ],
+        "buttons": [{"label": "abrir", "open": {"title": "{id} · {title}", "widgets": [
+            {"type": "fields", "items": [
+              {"label": "status", "value": "{status|map:in_progress=em andamento;blocked=bloqueada;planned=planejada;todo=a fazer;done=feita;cancelled=cancelada}{waiting|yesno: (esperando o computador aplicar)/}"},
+              {"label": "projeto", "value": "{project} · {store}"},
+              {"label": "prioridade", "value": "{priority|map:critical=crítica;high=alta;medium=média;low=baixa}"},
+              {"label": "próximo passo", "value": "{plan}", "when": "!closed"},
+              {"label": "última nota", "value": "{lastNote}"},
+              {"label": "decisões", "value": "{decisions|join:\n}"},
+              {"label": "descrição", "value": "{description|clip:1200}"},
+              {"label": "tags", "value": "{tags|join: · }"}]},
+            {"type": "buttons", "items": [
+              {"label": "começar", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "in_progress"}, "when": "group == next && id != nova"},
+              {"label": "concluir", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "done"}, "when": "!closed && id != nova"},
+              {"label": "voltar para a fila", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "planned"}, "when": "group != next && id != nova"},
+              {"label": "cancelar", "close": true, "action": "task-status", "params": {"store": "{store}", "id": "{id}", "status": "cancelled"}, "when": "!closed && id != nova", "danger": true, "confirm": "A task sai da fila; o histórico fica."},
+              {"label": "decidir…", "action": "task-decision", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"},
+              {"label": "anotar…", "action": "task-note", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"},
+              {"label": "próximo passo…", "action": "task-plan", "params": {"store": "{store}", "id": "{id}"}, "when": "!closed && id != nova"},
+              {"label": "prioridade…", "action": "task-priority", "params": {"store": "{store}", "id": "{id}"}, "when": "!closed && id != nova"},
+              {"label": "renomear…", "action": "task-title", "params": {"store": "{store}", "id": "{id}"}, "when": "id != nova"}]}]}}]}
+     ]}
   ]
 }

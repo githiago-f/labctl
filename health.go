@@ -178,7 +178,7 @@ func (a *app) watchHealth(every time.Duration, sleepers []*sleeper) {
 	for ; ; time.Sleep(every) {
 		if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 			if boot := strings.TrimSpace(string(b)); boot != h.Boot {
-				if h.Boot == "" || a.notify.send(topicHealth, "A caixa reiniciou", "Ela acabou de ligar; os serviços estão subindo.") == nil {
+				if h.Boot == "" || a.notify.send(topicHealth, message{Title: "A caixa reiniciou", Body: "Ela acabou de ligar; os serviços estão subindo.", Thread: "reinício", Alert: true}) == nil {
 					h.Boot = boot
 					a.saveHealth(h)
 				}
@@ -191,7 +191,7 @@ func (a *app) watchHealth(every time.Duration, sleepers []*sleeper) {
 			continue
 		}
 		title, body := healthMessage(h, now, began, ended, time.Now())
-		if err := a.notify.send(topicHealth, title, body); err != nil { // the next look tries again
+		if err := a.notify.send(topicHealth, message{Title: title, Body: body, Thread: "caixa", Alert: len(began) > 0}); err != nil { // the next look tries again
 			log.Printf("health: %s: %s (not told: %v)", title, body, err)
 			continue
 		}
@@ -214,6 +214,12 @@ func healthMessage(h *health, now map[string]string, began, ended []string, at t
 	}
 	for _, id := range ended {
 		lines = append(lines, fmt.Sprintf("%s: voltou ao normal (durou %d min)", id, int(at.Sub(h.Told[id].Since).Minutes())))
+	}
+	// the message takes the place of the one before: what is still wrong goes along
+	for _, id := range slices.Sorted(maps.Keys(h.Told)) {
+		if !slices.Contains(ended, id) {
+			lines = append(lines, "continua: "+h.Told[id].Text)
+		}
 	}
 	title = "Problema na caixa"
 	if len(began) == 0 {

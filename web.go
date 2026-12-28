@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,13 +28,14 @@ type app struct {
 	sessions *sessions
 	tv       *iptv
 	notify   *notifier
+	orders   sync.Mutex // one change to a store's inbox at a time
 	tpl      *template.Template
 }
 
 func newApp(cfg config) *app {
 	tpl := template.Must(template.New("").ParseFS(templateFS, "templates/*.html"))
 	a := &app{cfg: cfg, sessions: newSessions(), tv: newIPTV(cfg), notify: newNotifier(cfg), tpl: tpl}
-	a.tv.tell = func(title, body string) { a.notify.tell(topicTV, title, body) }
+	a.tv.tell = func(m message) { a.notify.tell(topicTV, m) }
 	return a
 }
 
@@ -53,6 +55,7 @@ func (a *app) routes() http.Handler {
 	mux.Handle("POST /api/settings", a.api(a.apiSaveSettings))
 	mux.Handle("POST /api/settings/apply", a.api(a.apiApply))
 	mux.Handle("GET /api/tasks", a.api(a.apiTasks))
+	mux.Handle("POST /api/tasks", a.api(a.apiTaskOrder))
 	a.tvRoutes(mux)
 	return securityHeaders(mux)
 }
@@ -252,7 +255,7 @@ func (a *app) apiAddPeer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+" "+err.Error())))
 		return
 	}
-	a.notify.tell(topicAdmin, "Aparelho novo no WireGuard", in.Name+" agora pode entrar na rede do lab.")
+	a.notify.tell(topicAdmin, message{Title: "Aparelho novo no WireGuard", Body: in.Name + " agora pode entrar na rede do lab.", Thread: "wireguard/" + in.Name})
 	c, err := a.peerConfig(in.Name)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err)
@@ -274,7 +277,7 @@ func (a *app) apiRemovePeer(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+" "+err.Error())))
 		return
 	}
-	a.notify.tell(topicAdmin, "Aparelho removido do WireGuard", in.Name+" não entra mais na rede do lab.")
+	a.notify.tell(topicAdmin, message{Title: "Aparelho removido do WireGuard", Body: in.Name + " não entra mais na rede do lab.", Thread: "wireguard/" + in.Name})
 	reply(w, map[string]string{"removed": in.Name})
 }
 
@@ -368,7 +371,7 @@ func (a *app) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(changed)
 	if len(changed) > 0 { // names only: values may be secret
-		a.notify.tell(topicAdmin, "Configuração alterada", strings.Join(changed, ", "))
+		a.notify.tell(topicAdmin, message{Title: "Configuração alterada", Body: strings.Join(changed, ", "), Thread: "config"})
 	}
 	reply(w, map[string]any{"changed": changed, "count": len(changed)})
 }
@@ -376,10 +379,10 @@ func (a *app) apiSaveSettings(w http.ResponseWriter, r *http.Request) {
 func (a *app) apiApply(w http.ResponseWriter, _ *http.Request) {
 	out, err := a.cfg.apply()
 	if err != nil {
-		a.notify.tell(topicAdmin, "Falha ao aplicar a configuração", clip(strings.TrimSpace(err.Error()), 300))
+		a.notify.tell(topicAdmin, message{Title: "Falha ao aplicar a configuração", Body: clip(strings.TrimSpace(err.Error()), 300), Thread: "config", Alert: true})
 		fail(w, http.StatusConflict, errors.New(strings.TrimSpace(out+"\n"+err.Error())))
 		return
 	}
-	a.notify.tell(topicAdmin, "Configuração aplicada", "Os serviços que mudaram foram recriados.")
+	a.notify.tell(topicAdmin, message{Title: "Configuração aplicada", Body: "Os serviços que mudaram foram recriados.", Thread: "config"})
 	reply(w, map[string]string{"output": out})
 }

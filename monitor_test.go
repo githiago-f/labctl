@@ -50,7 +50,7 @@ func TestTVCheck(t *testing.T) {
 	}
 	tv.ready = func() error { return errors.New("down") }
 	var said []string
-	tv.tell = func(title, body string) { said = append(said, title+": "+body) }
+	tv.tell = func(m message) { said = append(said, m.Title+": "+m.Body) }
 	tv.begin()
 	tv.round(1)
 	m, err := tv.monitor()
@@ -89,7 +89,7 @@ func TestTVCheckKeepsChanges(t *testing.T) {
 	}
 	told = 0
 	said := []string{}
-	tv.tell = func(title, body string) { said = append(said, title+": "+body) }
+	tv.tell = func(m message) { said = append(said, m.Title+": "+m.Body) }
 	tv.begin()
 	tv.round(2)
 	if len(said) != 0 {
