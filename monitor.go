@@ -58,7 +58,17 @@ var (
 	playing     = make(chan struct{}, tvParallel)
 )
 
+// inJellyfin runs a program in Jellyfin's container. Asking for a page first wakes it when it
+// is asleep (sleep.go), and counts as use, so it does not fall asleep in the middle of a round.
 func (c config) inJellyfin(limit time.Duration, args ...string) (string, error) {
+	if c.jellyfinURL != "" {
+		client := &http.Client{Timeout: wakeLimit + 10*time.Second}
+		res, err := client.Get(c.jellyfinURL + "/health")
+		if err != nil {
+			return "", err
+		}
+		res.Body.Close()
+	}
 	return run(limit, nil, "docker", c.compose(append([]string{"exec", "-T", "jellyfin"}, args...)...)...)
 }
 

@@ -164,7 +164,7 @@ func (c config) problems(told map[string]healthProblem) map[string]string {
 
 // ---------------------------------------------------------------- the watch
 
-func (a *app) watchHealth(every time.Duration) {
+func (a *app) watchHealth(every time.Duration, sleepers []*sleeper) {
 	file := filepath.Join(a.notify.dir, "health.json")
 	for a.notify.server() == "" {
 		time.Sleep(time.Hour)
@@ -185,6 +185,7 @@ func (a *app) watchHealth(every time.Duration) {
 			}
 		}
 		now := a.cfg.problems(h.Told)
+		expected(now, sleepers)
 		began, ended := h.look(now)
 		if len(began)+len(ended) == 0 {
 			continue

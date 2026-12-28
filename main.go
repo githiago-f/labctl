@@ -25,12 +25,13 @@ import (
 )
 
 type config struct {
-	listen     string // loopback address the UI listens on
-	homelab    string // ~/homelab on the host, mounted at the same path
-	wgDir      string // /etc/wireguard
-	labDomain  string // lab.home.arpa
-	adguardURL string // http://127.0.0.1:3000
-	ipPort     string // Caddy also serves this page at https://<LAB_IP>:<ipPort>
+	listen      string // loopback address the UI listens on
+	homelab     string // ~/homelab on the host, mounted at the same path
+	wgDir       string // /etc/wireguard
+	labDomain   string // lab.home.arpa
+	adguardURL  string // http://127.0.0.1:3000
+	jellyfinURL string // through the sleeper, which wakes it; empty: always on
+	ipPort      string // Caddy also serves this page at https://<LAB_IP>:<ipPort>
 }
 
 func env(key, def string) string {
@@ -42,12 +43,13 @@ func env(key, def string) string {
 
 func loadConfig() config {
 	return config{
-		listen:     env("LISTEN", "127.0.0.1:8090"),
-		homelab:    env("HOMELAB_DIR", "/homelab"),
-		wgDir:      env("WG_DIR", "/etc/wireguard"),
-		labDomain:  env("LAB_DOMAIN", "lab.home.arpa"),
-		adguardURL: env("ADGUARD_URL", "http://127.0.0.1:3000"),
-		ipPort:     env("ADMIN_IP_PORT", "8443"),
+		listen:      env("LISTEN", "127.0.0.1:8090"),
+		homelab:     env("HOMELAB_DIR", "/homelab"),
+		wgDir:       env("WG_DIR", "/etc/wireguard"),
+		labDomain:   env("LAB_DOMAIN", "lab.home.arpa"),
+		adguardURL:  env("ADGUARD_URL", "http://127.0.0.1:3000"),
+		jellyfinURL: env("JELLYFIN_URL", ""),
+		ipPort:      env("ADMIN_IP_PORT", "8443"),
 	}
 }
 
@@ -119,8 +121,15 @@ func passwd(cfg config) error {
 
 func serve(cfg config) {
 	app := newApp(cfg)
+	sleepers, err := parseSleepers(env("SLEEP", ""))
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, s := range sleepers {
+		go s.serve(15 * time.Second)
+	}
 	go cfg.watchLabIP(time.Minute, app.notify)
-	go app.watchHealth(time.Minute)
+	go app.watchHealth(time.Minute, sleepers)
 	go app.tv.syncList()
 	go app.tv.watchGuide(12 * time.Hour)
 	go app.tv.watchChannels(6 * time.Hour)

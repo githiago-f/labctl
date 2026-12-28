@@ -31,6 +31,9 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
   reboot: told after three minutes, and again when it is over) and `lab-admin` (settings, WireGuard devices,
   password, failed logins, a new LAB_IP). `labctl invite phone work` prints each device's links (single
   use, 15 minutes). Keys and state: `$HOMELAB_DIR/notify`, root only. It cannot tell that the box is off.
+- **sleep**: services that are seldom used stop after a while without requests and start again at the
+  next one (`SLEEP`, see [sleep.go](sleep.go)). In the lab: Jellyfin with tv-clean, and gopush. A sleeping service is not a
+  health problem; one that cannot wake is.
 - **casa**: the house's page ([panel/tabs/casa.json](panel/tabs/casa.json)): cards and charts you arrange by clicking, fed
   by devices over HTTP or MQTT. It is a control-pane *board*, so labctl has no code or API for it: see
   "Measurements from devices", "Modules" and "Boards" in control-pane's README. The modules in
