@@ -65,7 +65,7 @@ func TestTaskOrders(t *testing.T) {
 	order(`{"store":"work","id":"T-1","status":"done"}`, http.StatusConflict) // its ztask does not read orders
 
 	order(`{"store":"desktop","id":"T-1","status":"done"}`, 200)
-	order(`{"store":"desktop","id":"T-1","decision":"usar SSE"}`, 200)
+	order(`{"store":"desktop","id":"T-1","title":"","decision":["usar SSE","sem polling"]}`, 200)
 	order(`{"store":"desktop","project":"app","title":"Write docs","status":"planned"}`, 200)
 	b := look()
 	if len(b.Tasks) != 3 {
@@ -74,7 +74,7 @@ func TestTaskOrders(t *testing.T) {
 	for _, x := range b.Tasks {
 		switch {
 		case x.Store == "work" && x.Waiting,
-			x.ID == "nova" && (x.Group != "next" || !x.Waiting || x.Title != "Write docs"),
+			strings.HasPrefix(x.ID, "nova-") && (x.Group != "next" || !x.Waiting || x.Title != "Write docs"),
 			x.Store == "desktop" && x.ID == "T-1" && (x.Group != "done" || !x.Waiting || len(x.Decisions) != 1):
 			t.Fatalf("%+v", x)
 		}
@@ -82,7 +82,7 @@ func TestTaskOrders(t *testing.T) {
 
 	// the computer applied the first, refused the second, and has not seen the third
 	list, err := a.cfg.orders("desktop")
-	if err != nil || len(list) != 3 || list[0].Task != "T-1" || list[1].Note != "Decisão: usar SSE" {
+	if err != nil || len(list) != 3 || list[0].Task != "T-1" || list[1].Note != "Decisão: usar SSE\nsem polling" {
 		t.Fatalf("%v %+v", err, list)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -95,6 +95,20 @@ func TestTaskOrders(t *testing.T) {
 	for _, x := range b.Tasks {
 		if x.ID == "T-1" && x.Waiting {
 			t.Fatalf("handled orders still show: %+v", x)
+		}
+	}
+	place := func(body string, want int) {
+		t.Helper()
+		if w := postJSON(h, "/api/tasks/order", body, origin, c); w.Code != want {
+			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
+		}
+	}
+	place(`{"column":"now","keys":["../x"]}`, 400)
+	place(`{"column":"done","keys":[]}`, 400)
+	place(`{"column":"now","keys":["work/T-1","desktop/T-1"]}`, 200)
+	for _, x := range look().Tasks { // T-1 of desktop is being done, the others were not placed
+		if want := map[bool]int{true: 1, false: -1}[x.Store == "desktop" && x.ID == "T-1"]; x.Pos != want {
+			t.Fatalf("pos %d, want %d: %+v", x.Pos, want, x)
 		}
 	}
 	order(`{"store":"desktop","id":"T-1","priority":"high"}`, 200)

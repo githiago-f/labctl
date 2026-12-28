@@ -1,0 +1,27 @@
+/* the panel's colours on SVAR's dark theme */
+.w-ztask-board .wx-willow-dark-theme {
+  height: auto; background: none;
+  --wx-font-family: var(--font); --wx-font-size: 13px; --wx-color-font: var(--text); --wx-color-font-alt: var(--o2);
+  --wx-color-primary: var(--accent); --wx-color-primary-font: var(--crust); --wx-color-danger: var(--bad); --wx-icon-color: var(--o2);
+  --wx-background: var(--base); --wx-background-alt: var(--mantle); --wx-background-hover: var(--s0); --wx-border-color: var(--s0); --wx-input-border: 1px solid var(--s1);
+  --wx-kanban-bg: transparent; --wx-kanban-column-bg: var(--mantle); --wx-kanban-card-bg: var(--s0); --wx-kanban-border-color: var(--s0);
+}
+.zb-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px }
+.zb-bar select, .zb-bar input { background: var(--mantle); color: var(--text); border: 1px solid var(--s1); border-radius: var(--radius); padding: 4px 8px; font: inherit; max-width: 100% }
+.zb-board { height: calc(100dvh - 210px); min-height: 420px }
+.zb-card { display: grid; gap: 7px; text-align: left }
+.zb-title { font-weight: 600; line-height: 1.4; overflow-wrap: anywhere }
+.zb-card p { margin: 0; color: var(--sub); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere }
+.zb-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 11px; color: var(--o2) }
+.zb-id { margin-left: auto }
+.zb-pri { font-weight: 700 }
+.zb-critical { color: var(--bad) } .zb-high { color: var(--peach) } .zb-medium { color: var(--yellow) } .zb-low { color: var(--teal) }
+.zb-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--sub); line-height: 1.5; max-height: 180px; overflow: auto }
+.zb textarea { height: 66px !important; min-height: 0 !important; resize: none }
+/* SVAR's icon font comes from its CDN, which the page does not load */
+.zb [class*="wxi-"]::before { font: 16px/1 var(--font) }
+.zb .wxi-plus::before { content: "+" } .zb .wxi-close::before { content: "✕" } .zb .wxi-dots-h::before { content: "⋯" }
+.zb .wxi-angle-down::before { content: "▾" } .zb .wxi-angle-left::before { content: "‹" } .zb .wxi-angle-right::before { content: "›" }
+/* touches scroll; holding a card drags it (touch.ts) */
+.zb-board * { touch-action: pan-x pan-y !important }
+.zb-board { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none }

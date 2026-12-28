@@ -56,6 +56,7 @@ func (a *app) routes() http.Handler {
 	mux.Handle("POST /api/settings/apply", a.api(a.apiApply))
 	mux.Handle("GET /api/tasks", a.api(a.apiTasks))
 	mux.Handle("POST /api/tasks", a.api(a.apiTaskOrder))
+	mux.Handle("POST /api/tasks/order", a.api(a.apiTaskPlaces))
 	a.tvRoutes(mux)
 	return securityHeaders(mux)
 }

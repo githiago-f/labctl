@@ -36,7 +36,8 @@ type ztaskTask struct {
 	IsClosed  bool     `json:"closed"`
 
 	Rank    int    `json:"rank"`    // of its priority, 0 first
-	Group   string `json:"group"`   // now (being done or blocked), next, done
+	Pos     int    `json:"pos"`     // where the user put it in its column; -1: not placed yet
+	Group   string `json:"group"`   // the board's column: next, now, blocked, done
 	Active  string `json:"active"`  // last time anything was logged about it
 	Auto    bool   `json:"auto"`    // opened by `ztask scan` for uncommitted work
 	Old     bool   `json:"old"`     // finished more than a week ago
@@ -162,24 +163,28 @@ func (c config) ztaskTasks() ([]ztaskTask, []ztaskRefusal, error) {
 				continue
 			}
 			if o.Op == "create" {
-				all = append(all, ztaskTask{ID: "nova", Store: store, Project: o.Project, Created: o.At, Updated: o.At})
+				all = append(all, ztaskTask{ID: "nova-" + o.ID, Store: store, Project: o.Project, Created: o.At, Updated: o.At})
 				o.apply(&all[len(all)-1])
 			} else if i, ok := byID[o.Task]; ok {
 				o.apply(&all[i])
 			}
 		}
 	}
+	places := c.places()
 	for i := range all {
 		t := &all[i]
 		t.IsClosed, t.Rank = t.Closed(), rank(priorityRank, t.Priority)
 		switch {
 		case t.IsClosed:
 			t.Group, t.Old = "done", t.Updated < ago(doneRecent)
-		case t.Status == "in_progress" || t.Status == "blocked":
+		case t.Status == "in_progress":
 			t.Group = "now"
+		case t.Status == "blocked":
+			t.Group = "blocked"
 		default:
 			t.Group = "next"
 		}
+		t.Pos = slices.Index(places[t.Group], t.Store+"/"+t.ID)
 		if t.Decisions == nil {
 			t.Decisions = []string{}
 		}

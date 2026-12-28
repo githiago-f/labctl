@@ -13,11 +13,15 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
 - **devices**: WireGuard peers (`wg-peer`), with QR codes and config files.
 - **settings**: `~/homelab/.env`. Secret values never leave the box, and only keys already in
   the file can be set. Apply re-creates what changed and re-checks AdGuard.
-- **tasks**: the ztask board, from every computer's store pushed to the box: what is going on, the
-  queue, and what was done in the last 7 days. "abrir" shows a task and changes it (status, priority,
-  title, next step, notes, decisions). The box never writes to a store: the change waits in
+- **tasks**: the ztask board, from every computer's store pushed to the box, as cards in columns (fila,
+  fazendo, bloqueado, feito in the last 7 days): drag a card to change its status or its place, click it to edit
+  it, `+` to make one; on a phone, hold a card to drag it. The box never writes to a store: a change waits in
   `refs/ztask/inbox` of the store's bare repo (⏳) until that computer's ztask applies it, within a minute when
-  it is on. Turn it on there, once: `ztask config set inbox lab` (see [tasks_orders.go](tasks_orders.go)).
+  it is on. Turn it on there, once: `ztask config set inbox lab` (see [tasks_orders.go](tasks_orders.go)). Only the
+  place of the cards is kept here (`$HOMELAB_DIR/ztask/board.json`).
+  The board is [SVAR Kanban](https://github.com/svar-widgets/react-kanban) (MIT); [board/](board/) only connects it to
+  the API. After changing or updating it: `cd board && npm install && npm run build`, and commit what that writes in
+  `panel/widgets` and `panel/assets` (the box builds no JavaScript).
 - **tv**: the free-to-air channels of the lab's Jellyfin (`$HOMELAB_DIR/iptv`): what is on now, the
   schedule, a monitor, and an importer for the public
   iptv-org catalogue. Everything is taken except the pay-TV restreams listed in
@@ -71,7 +75,8 @@ with the visitor's cookie and Origin (`"session": true` sources), so these check
 | `POST /api/settings` `{values: {KEY: value}, clear: [KEY]}` | `{changed, count}` |
 | `POST /api/settings/apply` | `{output}` |
 | `GET /api/tasks` | `{tasks: [...], stores: [...], refused: [{store, task, why, ts}]}`: open tasks first by status and priority; `waiting` ones have changes their computer did not apply yet |
-| `POST /api/tasks` `{store, id, status, priority, title, note, decision, plan}` | changes a task (any of the last six); without `id`, `{store, project, title, status, priority}` creates one |
+| `POST /api/tasks` `{store, id, status, priority, title, description, note, decision, plan}` | changes a task (any of the last seven; texts may be a list of lines); without `id`, `{store, project, title, status, priority, description}` creates one |
+| `POST /api/tasks/order` `{column, keys}` | the cards of `next`, `now` or `blocked` from the top, as `store/T-1` |
 | `GET /api/tv` | `{installed, ok, unstable, down, checked, guideUpdated, monitor, channels: [{id, name, number, group, url, ok, state, uptime, error, now, next}], groups: [{name, count}], blocked: [{kind, value, name}]}` |
 | `GET /api/tv/guide?id=` | `[{start, stop, title, sub, desc}]`, from now on |
 | `GET /api/tv/catalog` | what the last import offers: `{total, groups: [{lang, group, count}]}`; with `?lang=&group=`, those channels |

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,7 +30,7 @@ import (
 const (
 	inboxRef  = "refs/ztask/inbox"
 	maxOrders = 100 // waiting, per store
-	maxText   = 2000
+	maxText   = 8000
 )
 
 // ztaskOrder is ztask's Command (src/inbox.zig).
@@ -42,6 +43,7 @@ type ztaskOrder struct {
 	Title    string `json:"title,omitempty"`
 	Status   string `json:"status,omitempty"`
 	Priority string `json:"priority,omitempty"`
+	Descr    string `json:"description,omitempty"`
 	Note     string `json:"note,omitempty"`
 	Plan     string `json:"plan,omitempty"`
 }
@@ -125,6 +127,7 @@ func (o ztaskOrder) apply(t *ztaskTask) {
 	set(&t.Status, o.Status)
 	set(&t.Priority, o.Priority)
 	set(&t.Plan, o.Plan)
+	set(&t.Description, o.Descr)
 	if isDecision(o.Note) {
 		t.Decisions = append(t.Decisions, o.Note)
 	} else {
@@ -134,8 +137,8 @@ func (o ztaskOrder) apply(t *ztaskTask) {
 	t.Active = max(t.Active, o.At)
 }
 
-// sendOrder leaves an order in the store's inbox, dropping the ones already handled.
-func (a *app) sendOrder(store string, o ztaskOrder) error {
+// sendOrders leaves orders in the store's inbox, dropping the ones already handled.
+func (a *app) sendOrders(store string, add ...ztaskOrder) error {
 	a.orders.Lock()
 	defer a.orders.Unlock()
 	list, err := a.cfg.orders(store)
@@ -150,23 +153,41 @@ func (a *app) sendOrder(store string, o ztaskOrder) error {
 		}
 	})
 	list = slices.DeleteFunc(list, func(o ztaskOrder) bool { return handled[o.ID] })
-	if len(list) >= maxOrders {
+	if len(list)+len(add) > maxOrders {
 		return errors.New("há ordens demais esperando este computador")
 	}
-	o.ID, o.At = hex.EncodeToString(random(8)), time.Now().UTC().Format(time.RFC3339)
-	return a.cfg.storeOrders(store, append(list, o))
+	for _, o := range add {
+		o.ID, o.At = hex.EncodeToString(random(8)), time.Now().UTC().Format(time.RFC3339)
+		list = append(list, o)
+	}
+	return a.cfg.storeOrders(store, list)
 }
 
-// apiTaskOrder: {store, id, status | priority | title | note | decision | plan} changes a task;
-// {store, project, title, status, priority} without an id creates one.
+// text is a string, or its lines: control-pane passes no line break in a parameter.
+type text string
+
+func (t *text) UnmarshalJSON(b []byte) error {
+	var lines []string
+	if json.Unmarshal(b, &lines) == nil {
+		*t = text(strings.Join(lines, "\n"))
+		return nil
+	}
+	return json.Unmarshal(b, (*string)(t))
+}
+
+// apiTaskOrder: {store, id} and any of status, priority, title, description, note, decision, plan
+// changes a task; {store, project, title, status, priority, description} without an id creates one.
 func (a *app) apiTaskOrder(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Store, ID, Project, Title, Status, Priority, Note, Decision, Plan string }
+	var in struct {
+		Store, ID, Project, Status, Priority     string
+		Title, Description, Note, Decision, Plan text
+	}
 	if !decode(w, r, &in) {
 		return
 	}
 	bad := func(msg string) { fail(w, http.StatusBadRequest, errors.New(msg)) }
-	for _, s := range []*string{&in.Title, &in.Note, &in.Decision, &in.Plan} {
-		if *s = strings.TrimSpace(*s); utf8.RuneCountInString(*s) > maxText {
+	for _, s := range []*text{&in.Title, &in.Description, &in.Note, &in.Decision, &in.Plan} {
+		if *s = text(strings.TrimSpace(string(*s))); utf8.RuneCountInString(string(*s)) > maxText {
 			bad("texto longo demais")
 			return
 		}
@@ -183,10 +204,7 @@ func (a *app) apiTaskOrder(w http.ResponseWriter, r *http.Request) {
 		bad("prioridade desconhecida")
 		return
 	}
-	o := ztaskOrder{Op: "update", Task: in.ID, Title: in.Title, Status: in.Status, Priority: in.Priority, Note: in.Note, Plan: in.Plan}
-	if in.Decision != "" {
-		o.Note = "Decisão: " + in.Decision
-	}
+	o := ztaskOrder{Op: "update", Task: in.ID, Title: string(in.Title), Status: in.Status, Priority: in.Priority, Descr: string(in.Description), Note: string(in.Note), Plan: string(in.Plan)}
 	if in.ID == "" {
 		o.Op, o.Project = "create", in.Project
 		if in.Title == "" || !projectName.MatchString(in.Project) {
@@ -199,7 +217,7 @@ func (a *app) apiTaskOrder(w http.ResponseWriter, r *http.Request) {
 	} else if _, err := os.Stat(filepath.Join(a.cfg.ztaskDir(), in.Store, "tasks", in.ID+".json")); err != nil {
 		bad("task desconhecida")
 		return
-	} else if o == (ztaskOrder{Op: "update", Task: in.ID}) {
+	} else if o == (ztaskOrder{Op: "update", Task: in.ID}) && in.Decision == "" {
 		bad("nada para mudar")
 		return
 	}
@@ -207,9 +225,63 @@ func (a *app) apiTaskOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, errors.New(in.Store+" ainda não aceita ordens: nele, atualize o ztask e rode  ztask config set inbox lab"))
 		return
 	}
-	if err := a.sendOrder(in.Store, o); err != nil {
+	send := []ztaskOrder{o}
+	if in.Decision != "" && in.ID != "" { // a note of its own, first: it is binding for what follows
+		send = []ztaskOrder{{Op: "update", Task: in.ID, Note: "Decisão: " + string(in.Decision)}}
+		if o != (ztaskOrder{Op: "update", Task: in.ID}) {
+			send = append(send, o)
+		}
+	}
+	if err := a.sendOrders(in.Store, send...); err != nil {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
 	reply(w, map[string]string{"store": in.Store, "id": in.ID})
+}
+
+// ---------------------------------------------------------------- the order of the cards
+
+// ztask has no order of its own: where the user puts each card is kept here, by column, as
+// "store/T-1" keys.
+func (c config) placesFile() string { return filepath.Join(c.ztaskDir(), "board.json") }
+
+func (c config) places() map[string][]string {
+	p := map[string][]string{}
+	if err := readJSON(c.placesFile(), &p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("ztask board: %v (cards in their own order)", err)
+	}
+	return p
+}
+
+var cardKey = regexp.MustCompile(`^[a-z0-9_-]{1,32}/T-\d{1,9}$`)
+
+// apiTaskPlaces: {column, keys} is the whole column, from the top.
+func (a *app) apiTaskPlaces(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Column string
+		Keys   []string
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !slices.Contains([]string{"next", "now", "blocked"}, in.Column) || slices.ContainsFunc(in.Keys, func(k string) bool { return !cardKey.MatchString(k) }) {
+		fail(w, http.StatusBadRequest, errors.New("ordem inválida"))
+		return
+	}
+	a.orders.Lock()
+	defer a.orders.Unlock()
+	p := a.cfg.places()
+	p[in.Column] = in.Keys
+	b, err := json.Marshal(p)
+	if err == nil {
+		tmp := a.cfg.placesFile() + ".tmp"
+		if err = os.WriteFile(tmp, b, 0o644); err == nil {
+			err = os.Rename(tmp, a.cfg.placesFile())
+		}
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	reply(w, map[string]string{"column": in.Column})
 }

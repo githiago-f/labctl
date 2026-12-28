@@ -1,5 +1,7 @@
 {
   "title": "lab",
+  "scripts": ["ztask-board.js"],
+  "styles": ["ztask-board.css"],
   "redirects": {"/tasks": "/#tasks", "/wireguard": "/#devices", "/settings": "/#settings"},
 
   "sources": {
