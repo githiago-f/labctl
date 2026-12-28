@@ -23,11 +23,33 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
   Jellyfin does, and wants image and sound: every 6 h when nobody is watching, or with "testar
   agora". A channel that fails two tests in a row (one, when asked by hand) gets another address from the
   catalogue or leaves the TVs, and returns when it plays again.
+  Pluto TV's channels reach Jellyfin through `labctl tv-clean` (`TV_CLEAN_URL`): their ad breaks change the
+  stream ids and restart the clock, which left the TV stopped. It joins image and sound into one
+  stream with a steady clock, without converting anything; the breaks play like the rest.
 - **notifications** through the lab's gopush (skipped without it), one topic per subject: `lab-tv` (what the
   monitor changed, and the result of the first round and of those asked by hand), `lab-saude` (a service that stopped or keeps restarting, disk, memory, internet, a
   reboot: told after three minutes, and again when it is over) and `lab-admin` (settings, WireGuard devices,
   password, failed logins, a new LAB_IP). `labctl invite phone work` prints each device's links (single
   use, 15 minutes). Keys and state: `$HOMELAB_DIR/notify`, root only. It cannot tell that the box is off.
+- **sleep**: services that are seldom used stop after a while without requests and start again at the
+  next one (`SLEEP`, see [sleep.go](sleep.go)). In the lab: Jellyfin with tv-clean, and gopush. A sleeping service is not a
+  health problem; one that cannot wake is.
+- **casa**: the house's page ([panel/tabs/casa.json](panel/tabs/casa.json)): cards and charts you arrange by clicking, fed
+  by devices over HTTP or MQTT. It is a control-pane *board*, so labctl has no code or API for it: see
+  "Measurements from devices", "Modules" and "Boards" in control-pane's README. The modules in
+  [panel/modules/](panel/modules/) (`aspirador`, `clima`, `persiana`) are examples and are off; turn one on
+  from your own layer, `panel.local/modules/<id>.json`:
+
+      {"enabled": true, "vars": {"URL": "http://127.0.0.1:<port>"}}
+
+  `clima` and `persiana` also need `"mqtt": {"casa": {"url": "mqtt://127.0.0.1:1883"}}` in `panel.local/panel.json`.
+  `aspirador` talks to the robot's server, which only takes orders whose `Origin` is its own address: the
+  module sends that, after control-pane checked the login and the visitor's Origin. If the robot's server has a
+  password, put it in a root-only file and add it to both the source and the action:
+
+      "sources": {"aspirador": {"login": {"url": "${URL}/api/login", "body": {"password": "{password}"}, "passwordFile": "/config/local/aspirador.pass"}}},
+      "actions": {"aspirador-ordem": {"login": {…the same…}}}
+
 - `LAB_IP` is kept equal to the box's LAN address (checked every minute).
 
 ## API
@@ -59,6 +81,7 @@ with the visitor's cookie and Origin (`"session": true` sources), so these check
     go test ./...
     labctl serve     # LISTEN (127.0.0.1:8090), HOMELAB_DIR, WG_DIR, LAB_DOMAIN, ADGUARD_URL, ADMIN_IP_PORT
     docker exec homelab-labctl-1 labctl invite desktop work phone
+    labctl tv-clean  # LISTEN (:8097): Pluto TV's channels for Jellyfin, in their own container
     labctl tv-import # what the tv tab's "buscar no catálogo" does
     labctl passwd    # new password on stdin
 

@@ -1,0 +1,12 @@
+{
+  "title": "Clima",
+  "text": "sensores que publicam JSON no MQTT, um tópico por cômodo (vars.TOPICO)",
+  "enabled": false,
+  "vars": {"TOPICO": "casa/{comodo}/clima"},
+
+  "receive": [
+    {"broker": "casa", "topic": "${TOPICO}", "series": [
+      {"name": "clima.temperatura", "labels": {"comodo": "{comodo}"}, "path": "temperatura", "label": "{comodo}", "unit": "°C"},
+      {"name": "clima.umidade", "labels": {"comodo": "{comodo}"}, "path": "umidade", "label": "{comodo}", "unit": "%"}]}
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "title": "Persiana",
+  "text": "uma persiana no MQTT: publica a posição (0 a 100) em vars.TOPICO e obedece em vars.TOPICO/set",
+  "enabled": false,
+  "vars": {"TOPICO": "casa/persiana"},
+
+  "series": {"persiana.posicao": {"label": "abertura", "unit": "%"}},
+  "receive": [
+    {"broker": "casa", "topic": "${TOPICO}", "series": [{"name": "persiana.posicao"}]}
+  ],
+  "actions": {
+    "persiana-ir": {"type": "mqtt", "broker": "casa", "topic": "${TOPICO}/set", "payload": "{posicao}",
+      "params": {"posicao": {"type": "number", "min": 0, "max": 100}},
+      "label": "persiana", "done": "persiana: indo para {posicao}%"}
+  },
+
+  "cards": [
+    {"id": "controle", "title": "persiana", "type": "widgets", "color": "lavender", "widgets": [
+      {"type": "slider", "label": "abertura", "series": "persiana.posicao", "action": "persiana-ir", "param": "posicao", "min": 0, "max": 100, "step": 5, "unit": "%", "settle": 60},
+      {"type": "buttons", "items": [
+        {"label": "abrir", "action": "persiana-ir", "params": {"posicao": "100"}},
+        {"label": "fechar", "action": "persiana-ir", "params": {"posicao": "0"}}]}]}
+  ]
+}

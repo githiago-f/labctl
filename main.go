@@ -6,6 +6,7 @@
 // box's LAN address (checked every minute), so a new DHCP lease after a reboot fixes itself.
 //
 //	labctl serve     run the web UI (default)
+//	labctl tv-clean  serve Pluto TV's channels without the jumps of their ad breaks (tvclean.go)
 //	labctl tv-import bring the catalogue's channels, as the tv tab's button does
 //	labctl invite    links that let a device read the lab's notifications (notify.go)
 //	labctl passwd    read a new password from stdin and store its hash
@@ -24,12 +25,13 @@ import (
 )
 
 type config struct {
-	listen     string // loopback address the UI listens on
-	homelab    string // ~/homelab on the host, mounted at the same path
-	wgDir      string // /etc/wireguard
-	labDomain  string // lab.home.arpa
-	adguardURL string // http://127.0.0.1:3000
-	ipPort     string // Caddy also serves this page at https://<LAB_IP>:<ipPort>
+	listen      string // loopback address the UI listens on
+	homelab     string // ~/homelab on the host, mounted at the same path
+	wgDir       string // /etc/wireguard
+	labDomain   string // lab.home.arpa
+	adguardURL  string // http://127.0.0.1:3000
+	jellyfinURL string // through the sleeper, which wakes it; empty: always on
+	ipPort      string // Caddy also serves this page at https://<LAB_IP>:<ipPort>
 }
 
 func env(key, def string) string {
@@ -41,12 +43,13 @@ func env(key, def string) string {
 
 func loadConfig() config {
 	return config{
-		listen:     env("LISTEN", "127.0.0.1:8090"),
-		homelab:    env("HOMELAB_DIR", "/homelab"),
-		wgDir:      env("WG_DIR", "/etc/wireguard"),
-		labDomain:  env("LAB_DOMAIN", "lab.home.arpa"),
-		adguardURL: env("ADGUARD_URL", "http://127.0.0.1:3000"),
-		ipPort:     env("ADMIN_IP_PORT", "8443"),
+		listen:      env("LISTEN", "127.0.0.1:8090"),
+		homelab:     env("HOMELAB_DIR", "/homelab"),
+		wgDir:       env("WG_DIR", "/etc/wireguard"),
+		labDomain:   env("LAB_DOMAIN", "lab.home.arpa"),
+		adguardURL:  env("ADGUARD_URL", "http://127.0.0.1:3000"),
+		jellyfinURL: env("JELLYFIN_URL", ""),
+		ipPort:      env("ADMIN_IP_PORT", "8443"),
 	}
 }
 
@@ -72,6 +75,8 @@ func main() {
 	switch cmd {
 	case "serve":
 		serve(cfg)
+	case "tv-clean":
+		serveClean(env("LISTEN", ":8097"))
 	case "tv-import":
 		out, err := newIPTV(cfg).importAll()
 		if err != nil {
@@ -90,7 +95,7 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd|tv-import|invite [device...]]")
+		fmt.Fprintln(os.Stderr, "usage: labctl [serve|passwd|tv-clean|tv-import|invite [device...]]")
 		os.Exit(2)
 	}
 }
@@ -116,8 +121,16 @@ func passwd(cfg config) error {
 
 func serve(cfg config) {
 	app := newApp(cfg)
+	sleepers, err := parseSleepers(env("SLEEP", ""))
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, s := range sleepers {
+		go s.serve(15 * time.Second)
+	}
 	go cfg.watchLabIP(time.Minute, app.notify)
-	go app.watchHealth(time.Minute)
+	go app.watchHealth(time.Minute, sleepers)
+	go app.tv.syncList()
 	go app.tv.watchGuide(12 * time.Hour)
 	go app.tv.watchChannels(6 * time.Hour)
 	srv := &http.Server{

@@ -1,0 +1,7 @@
+{
+  "title": "casa",
+  "order": 45,
+  "widgets": [
+    {"type": "board", "board": "casa", "lang": "pt"}
+  ]
+}
