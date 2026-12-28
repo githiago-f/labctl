@@ -19,7 +19,7 @@ described in [panel/](panel/) as a config layer, so changing them means editing 
   `refs/ztask/inbox` of the store's bare repo (⏳) until that computer's ztask applies it, within a minute when
   it is on. Turn it on there, once: `ztask config set inbox lab` (see [tasks_orders.go](tasks_orders.go)). Only the
   place of the cards is kept here (`$HOMELAB_DIR/ztask/board.json`).
-  The board is [SVAR Kanban](https://github.com/svar-widgets/react-kanban) (MIT); [board/](board/) only connects it to
+  The board is [SVAR Kanban](https://github.com/svar-widgets/react-kanban) (MIT, [notices](board/THIRD-PARTY-LICENSES.txt)); [board/](board/) only connects it to
   the API. After changing or updating it: `cd board && npm install && npm run build`, and commit what that writes in
   `panel/widgets` and `panel/assets` (the box builds no JavaScript).
 - **tv**: the free-to-air channels of the lab's Jellyfin (`$HOMELAB_DIR/iptv`): what is on now, the
