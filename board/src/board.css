@@ -8,6 +8,7 @@
 }
 .zb-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px }
 .zb-bar select, .zb-bar input { background: var(--mantle); color: var(--text); border: 1px solid var(--s1); border-radius: var(--radius); padding: 4px 8px; font: inherit; max-width: 100% }
+.zb-stores { display: flex; gap: 4px }
 .zb-board { height: calc(100dvh - 210px); min-height: 420px }
 .zb-card { display: grid; gap: 7px; text-align: left }
 .zb-title { font-weight: 600; line-height: 1.4; overflow-wrap: anywhere }

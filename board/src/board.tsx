@@ -25,6 +25,10 @@ const PRIORITIES = [
   { id: 'critical', label: 'crítica', css: 'wx-priority-high' }, { id: 'high', label: 'alta', css: 'wx-priority-high' },
   { id: 'medium', label: 'média', css: 'wx-priority-medium' }, { id: 'low', label: 'baixa', css: 'wx-priority-low' },
 ]
+// what each computer's store is called on the page; others keep their own name
+const STORES: Record<string, string> = { work: 'trabalho' }
+const storeName = (id: string) => STORES[id] || id
+const STORE_KEY = 'ztask-board.store'
 const words = { ...corePt, ...pt }
 const keyOf = (t: Task) => `${t.store}/${t.id}`
 const created = (t: Task) => t.id.startsWith('nova') // made here, its computer has not given it a number yet
@@ -33,9 +37,9 @@ const created = (t: Task) => t.id.startsWith('nova') // made here, its computer 
 const order = (a: Task, b: Task) => a.group === 'done' ? b.updated.localeCompare(a.updated)
   : a.pos - b.pos || a.rank - b.rank || b.active.localeCompare(a.active)
 
-const toCard = (t: Task): KanbanCard => ({
+const toCard = (t: Task, where: boolean): KanbanCard => ({
   id: keyOf(t), column: t.group, label: t.title, priority: t.priority || null, brief: t.group === 'done' ? '' : t.plan,
-  tags: [t.project, ...(t.waiting ? ['⏳ enviando'] : [])], number: created(t) ? '' : t.id, store: t.store,
+  tags: [t.project, ...(where ? [storeName(t.store)] : []), ...(t.waiting ? ['⏳ enviando'] : [])], number: created(t) ? '' : t.id, store: t.store,
   description: t.description, plan: t.plan, lastNote: t.lastNote, decisions: t.decisions.join('\n'), note: '', decision: '',
 })
 
@@ -64,6 +68,7 @@ function Board({ data, ctx }: { data: Data; ctx: PanelCtx }) {
   const [search, setSearch] = useState('')
   const [project, setProject] = useState('')
   const [auto, setAuto] = useState(false)
+  const [picked, setPicked] = useState(() => localStorage.getItem(STORE_KEY) || '')
   const [round, setRound] = useState(0) // +1 puts the server's cards back, undoing what the board shows
   const [held, setHeld] = useState(data) // the data on screen: it stays still while a card is open or dragged
   const board = useRef<HTMLDivElement>(null)
@@ -79,14 +84,16 @@ function Board({ data, ctx }: { data: Data; ctx: PanelCtx }) {
     return () => { removeEventListener('pointerdown', down, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true) }
   }, [])
 
+  const store = held.stores.includes(picked) ? picked : '' // '': every computer
+  const pickStore = (id: string) => { localStorage.setItem(STORE_KEY, id); setPicked(id); setProject('') }
   const all = useMemo(() => held.tasks.filter(t => !(t.group === 'done' && t.old)).sort(order), [held])
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return all.filter(t => (auto || !t.auto) && (!project || t.project === project) && (!q || `${t.id} ${t.title} ${t.project} ${t.store}`.toLowerCase().includes(q)))
-  }, [all, auto, project, search])
-  const cards = useMemo(() => shown.map(toCard), [shown, round])
+    return all.filter(t => (auto || !t.auto) && (!store || t.store === store) && (!project || t.project === project) && (!q || `${t.id} ${t.title} ${t.project} ${storeName(t.store)}`.toLowerCase().includes(q)))
+  }, [all, auto, store, project, search])
+  const cards = useMemo(() => shown.map(t => toCard(t, !store && held.stores.length > 1)), [shown, round])
   const columns = useMemo(() => COLUMNS.map(c => ({ ...c, label: `${c.label} · ${shown.filter(t => t.group === c.id).length}`, addCard: c.id !== 'done', ...(narrow ? { width: Math.min(300, innerWidth - 70) } : {}) })), [shown, narrow])
-  const projects = useMemo(() => [...new Set(held.tasks.map(t => t.project))].sort(), [held])
+  const projects = useMemo(() => [...new Set(held.tasks.filter(t => !store || t.store === store).map(t => t.project))].sort(), [held, store])
   const taskOf = (id: unknown) => all.find(t => keyOf(t) === id)
 
   // what the board's callbacks, registered once, need to see fresh
@@ -137,7 +144,7 @@ function Board({ data, ctx }: { data: Data; ctx: PanelCtx }) {
       if (Object.keys(f).length) void send([['task-save', { store: t.store, id: t.id, ...f }]])
     } else {
       if (!title || !values.project) { ctx.toast('uma task nova precisa de título e projeto', true); return }
-      void send([['task-save', { store: values.store || held.stores[0], project: values.project, title, status: STATUS[values.column as Column] || 'planned', priority: values.priority || '', description: values.description || '' }]])
+      void send([['task-save', { store: values.store || store || held.stores[0], project: values.project, title, status: STATUS[values.column as Column] || 'planned', priority: values.priority || '', description: values.description || '' }]])
     }
   }
   const close = () => void api?.exec('select-card', { id: null })
@@ -152,7 +159,7 @@ function Board({ data, ctx }: { data: Data; ctx: PanelCtx }) {
     { key: 'label', comp: 'text', label: 'Título' },
     ...(fresh ? [
       { key: 'project', comp: 'richselect', label: 'Projeto', options: projects.map(id => ({ id, label: id })) },
-      ...(held.stores.length > 1 ? [{ key: 'store', comp: 'richselect', label: 'Computador', options: held.stores.map(id => ({ id, label: id })) }] : []),
+      ...(!store && held.stores.length > 1 ? [{ key: 'store', comp: 'richselect', label: 'Computador', options: held.stores.map(id => ({ id, label: storeName(id) })) }] : []),
     ] : []),
     { key: 'column', comp: 'richselect', label: 'Coluna', options: COLUMNS },
     { key: 'priority', comp: 'richselect', label: 'Prioridade', options: PRIORITIES },
@@ -164,7 +171,7 @@ function Board({ data, ctx }: { data: Data; ctx: PanelCtx }) {
       { key: 'lastNote', comp: Text, label: 'Última nota' },
     ]),
     { key: 'description', comp: 'textarea', label: 'Descrição' },
-  ], [fresh, projects, held.stores])
+  ], [fresh, projects, store, held.stores])
   const bar = useMemo(() => ({ items: [
     { comp: 'button', id: 'close', text: 'Fechar' }, { comp: 'spacer' },
     ...(task && created(task) ? [] : [{ comp: 'button', id: 'save', text: 'Salvar', type: 'primary' }]),
@@ -174,6 +181,9 @@ function Board({ data, ctx }: { data: Data; ctx: PanelCtx }) {
   return <WillowDark fonts={false}><Locale words={words}>
     <div className="zb">
       <div className="zb-bar">
+        {held.stores.length > 1 && <div className="zb-stores" role="group" aria-label="Computador">
+          {['', ...held.stores].map(id => <button key={id} type="button" aria-pressed={store === id} onClick={() => pickStore(id)}>{id ? storeName(id) : 'todos'}</button>)}
+        </div>}
         <input type="search" placeholder="buscar" aria-label="Buscar" value={search} onChange={e => setSearch(e.target.value)} />
         <select aria-label="Projeto" value={project} onChange={e => setProject(e.target.value)}><option value="">todos os projetos</option>{projects.map(p => <option key={p}>{p}</option>)}</select>
         <button type="button" aria-pressed={auto} onClick={() => setAuto(!auto)}>sem commit</button>
